@@ -116,6 +116,51 @@ describe("Gemini parsing", () => {
       { url: "https://example.com/a", title: "Source" }, { url: "https://example.com/a", title: "Source", startIndex: 0, endIndex: 5 },
     ] } });
   });
+  it("converts Gemini UTF-8 byte offsets to UTF-16 indices for CJK, surrogate pairs, omitted startIndex and partIndex", () => {
+    // "结论一。" = 12 UTF-8 bytes (4 UTF-16 code units), "😀" = 4 UTF-8 bytes (2 UTF-16), "结论二" = 9 UTF-8 bytes (3 UTF-16)
+    const part0 = "结论一。😀结论二。";
+    const part1 = "补充证据。";
+    const res = parseGeminiGenerateResponse({ candidates: [{ content: { parts: [{ text: part0 }, { text: part1 }] }, groundingMetadata: {
+      groundingChunks: [
+        { web: { uri: "https://example.com/cjk", title: "CJK" } },
+        { web: { uri: "https://example.com/emoji", title: "Emoji" } },
+        { web: { uri: "https://example.com/part1", title: "Part1" } },
+      ],
+      groundingSupports: [
+        { segment: { endIndex: 12 }, groundingChunkIndices: [0] },
+        { segment: { startIndex: 12, endIndex: 25, text: "😀结论二" }, groundingChunkIndices: [1] },
+        { segment: { partIndex: 1, startIndex: 0, endIndex: 12, text: "补充证据" }, groundingChunkIndices: [2] },
+        // Mid-character UTF-8 byte offset (inside 3-byte CJK char) must be dropped
+        { segment: { startIndex: 1, endIndex: 12 }, groundingChunkIndices: [0] },
+        // Out-of-bounds UTF-8 byte offset must be dropped
+        { segment: { startIndex: 0, endIndex: 999 }, groundingChunkIndices: [0] },
+      ],
+    } }] });
+    expect(res).toMatchObject({ ok: true, value: { citations: [
+      { url: "https://example.com/cjk", title: "CJK" },
+      { url: "https://example.com/emoji", title: "Emoji" },
+      { url: "https://example.com/part1", title: "Part1" },
+      { url: "https://example.com/cjk", title: "CJK", startIndex: 0, endIndex: 4 },
+      { url: "https://example.com/emoji", title: "Emoji", startIndex: 4, endIndex: 9 },
+      { url: "https://example.com/part1", title: "Part1", startIndex: part0.length, endIndex: part0.length + 4 },
+    ] } });
+  });
+  it("handles segment.text mismatch by falling back to UTF-16 relay offsets or dropping drifted ranges", () => {
+    const text = "中文结论参考 [链接](https://example.com/a) 后续文本。";
+    const res = parseGeminiGenerateResponse({ candidates: [{ content: { parts: [{ text }] }, groundingMetadata: {
+      groundingChunks: [{ web: { uri: "https://example.com/a", title: "A" } }],
+      groundingSupports: [
+        // Relay already emitted UTF-16 indices (0..4 => "中文结论")
+        { segment: { startIndex: 0, endIndex: 4, text: "中文结论" }, groundingChunkIndices: [0] },
+        // Drifted offset matching neither UTF-8 nor UTF-16 segment.text
+        { segment: { startIndex: 12, endIndex: 24, text: "完全不匹配的片段" }, groundingChunkIndices: [0] },
+      ],
+    } }] });
+    expect(res).toMatchObject({ ok: true, value: { citations: [
+      { url: "https://example.com/a", title: "A" },
+      { url: "https://example.com/a", title: "A", startIndex: 0, endIndex: 4 },
+    ] } });
+  });
 });
 
 describe("Responses parsing", () => {

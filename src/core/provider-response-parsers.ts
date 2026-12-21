@@ -66,7 +66,7 @@ interface GeminiCandidate {
   groundingMetadata?: {
     groundingChunks?: Array<{ web?: { uri?: string; title?: string } }>;
     groundingSupports?: Array<{
-      segment?: { startIndex?: number; endIndex?: number };
+      segment?: { partIndex?: number; startIndex?: number; endIndex?: number; text?: string };
       groundingChunkIndices?: number[];
     }>;
   };
@@ -346,6 +346,33 @@ function normalizeGeminiFinishReason(reason?: string): string | undefined {
   }
 }
 
+/** 将 UTF-8 字节边界映射为 JS UTF-16 索引；非字符边界位置为 -1。 */
+function buildUtf8ByteToUtf16Map(text: string): Int32Array {
+  let totalBytes = 0;
+  for (let i = 0; i < text.length; ) {
+    const cp = text.codePointAt(i)!;
+    totalBytes += cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    i += cp > 0xffff ? 2 : 1;
+  }
+  const map = new Int32Array(totalBytes + 1).fill(-1);
+  let byteOffset = 0;
+  for (let i = 0; i < text.length; ) {
+    map[byteOffset] = i;
+    const cp = text.codePointAt(i)!;
+    byteOffset += cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    i += cp > 0xffff ? 2 : 1;
+  }
+  map[byteOffset] = text.length;
+  return map;
+}
+
+function isMidSurrogatePair(text: string, index: number): boolean {
+  if (index <= 0 || index >= text.length) return false;
+  const prev = text.charCodeAt(index - 1);
+  const next = text.charCodeAt(index);
+  return prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff;
+}
+
 function extractGeminiCitations(candidate: GeminiCandidate | undefined, content: string): UrlCitation[] {
   const citations: UrlCitation[] = [];
   const seenUrls = new Set<string>();
@@ -356,9 +383,83 @@ function extractGeminiCitations(candidate: GeminiCandidate | undefined, content:
     seenUrls.add(url);
     citations.push({ url, title: chunk.web?.title?.trim() || undefined });
   }
-  for (const support of candidate?.groundingMetadata?.groundingSupports ?? []) {
-    const startIndex = support.segment?.startIndex;
-    const endIndex = support.segment?.endIndex;
+  const supports = candidate?.groundingMetadata?.groundingSupports ?? [];
+  if (supports.length === 0) return citations;
+
+  // Gemini groundingSupports.segment 的 startIndex/endIndex 按官方定义是 UTF-8 字节偏移，
+  // 需按 part 或完整正文换算为 JS UTF-16 字符索引，否则会在多字节中文文本中漂移并劈断链接。
+  const partRanges = new Map<number, { text: string; offset: number; byteMap?: Int32Array }>();
+  let runningOffset = 0;
+  const parts = candidate?.content?.parts ?? [];
+  for (let i = 0; i < parts.length; i++) {
+    const text = parts[i]?.text;
+    if (typeof text === "string") {
+      partRanges.set(i, { text, offset: runningOffset });
+      runningOffset += text.length;
+    }
+  }
+  let fullContentByteMap: Int32Array | undefined;
+
+  for (const support of supports) {
+    const segment = support.segment;
+    if (!segment) continue;
+    const rawStart = segment.startIndex === undefined ? 0 : segment.startIndex;
+    const rawEnd = segment.endIndex;
+    if (
+      typeof rawStart !== "number"
+      || typeof rawEnd !== "number"
+      || !Number.isSafeInteger(rawStart)
+      || !Number.isSafeInteger(rawEnd)
+      || rawStart < 0
+      || rawEnd <= rawStart
+    ) {
+      continue;
+    }
+
+    let targetText: string;
+    let baseOffset: number;
+    let byteMap: Int32Array;
+    if (segment.partIndex !== undefined) {
+      if (!Number.isSafeInteger(segment.partIndex)) continue;
+      const partEntry = partRanges.get(segment.partIndex);
+      if (!partEntry) continue;
+      targetText = partEntry.text;
+      baseOffset = partEntry.offset;
+      partEntry.byteMap ??= buildUtf8ByteToUtf16Map(targetText);
+      byteMap = partEntry.byteMap;
+    } else {
+      targetText = content;
+      baseOffset = 0;
+      fullContentByteMap ??= buildUtf8ByteToUtf16Map(content);
+      byteMap = fullContentByteMap;
+    }
+
+    let localStart = rawEnd < byteMap.length ? byteMap[rawStart] : -1;
+    let localEnd = rawEnd < byteMap.length ? byteMap[rawEnd] : -1;
+    const hasValidUtf8Range = localStart >= 0 && localEnd > localStart;
+    const expectedText = typeof segment.text === "string" && segment.text.length > 0 ? segment.text : undefined;
+
+    if (expectedText !== undefined) {
+      if (!hasValidUtf8Range || targetText.slice(localStart, localEnd) !== expectedText) {
+        // 兼容已将偏移转为 UTF-16 字符索引的中转网关；若两者均与 segment.text 不符则丢弃漂移范围。
+        if (
+          rawEnd <= targetText.length
+          && !isMidSurrogatePair(targetText, rawStart)
+          && !isMidSurrogatePair(targetText, rawEnd)
+          && targetText.slice(rawStart, rawEnd) === expectedText
+        ) {
+          localStart = rawStart;
+          localEnd = rawEnd;
+        } else {
+          continue;
+        }
+      }
+    } else if (!hasValidUtf8Range) {
+      continue;
+    }
+
+    const startIndex = baseOffset + localStart;
+    const endIndex = baseOffset + localEnd;
     if (!isValidCitationRange(startIndex, endIndex, content)) continue;
     for (const chunkIndex of support.groundingChunkIndices ?? []) {
       const chunk = chunks[chunkIndex];
