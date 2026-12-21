@@ -7,6 +7,14 @@ import type {
   ValidationError,
 } from "../types";
 
+/** 仅由省略号、标点或空白组成的退化占位文本（例如模型思考坍缩时输出的 "..." / "……"） */
+const DEGENERATE_PLACEHOLDER_PATTERN = /^[.\u2026\u22ef\-—–_*~\s]+$/u;
+
+function isDegeneratePlaceholder(value: string): boolean {
+  const trimmed = value.trim();
+  return trimmed.length > 0 && DEGENERATE_PLACEHOLDER_PATTERN.test(trimmed);
+}
+
 /**
  * 从 AI 响应中提取 JSON（多级容错）
  *
@@ -199,7 +207,18 @@ export class Validator {
       required?: string[];
       properties?: Record<string, unknown>;
       items?: unknown;
+      anyOf?: unknown[];
     };
+    if (Array.isArray(schemaObject.anyOf)) {
+      const matchingBranches = schemaObject.anyOf
+        .filter((branch): branch is { required?: string[] } & Record<string, unknown> =>
+          Boolean(branch) && typeof branch === "object" && this.matchesSchema(data, branch as object))
+        .sort((a, b) => (b.required?.length ?? 0) - (a.required?.length ?? 0));
+      if (matchingBranches.length > 0) {
+        return this.validateRequiredStringFields(data, matchingBranches[0], pointer);
+      }
+      return [];
+    }
     if (schemaObject.type === "object") {
       return this.validateObjectRequiredStrings(data, schemaObject, pointer);
     }
@@ -207,6 +226,15 @@ export class Validator {
       return this.validateArrayRequiredStrings(data, schemaObject.items, pointer);
     }
     return [];
+  }
+
+  private matchesSchema(data: unknown, schema: object): boolean {
+    let validate = this.compiledSchemas.get(schema);
+    if (!validate) {
+      validate = this.ajv.compile(schema);
+      this.compiledSchemas.set(schema, validate);
+    }
+    return Boolean(validate(data));
   }
 
   private validateObjectRequiredStrings(
@@ -222,17 +250,30 @@ export class Validator {
     for (const field of schema.required ?? []) {
       const fieldSchema = properties[field] as { type?: string; minLength?: number } | undefined;
       const value = record[field];
-      // 必填字符串默认非空；Schema 明确声明 minLength: 0 时允许空值。
-      if (fieldSchema?.minLength === 0) continue;
-      if (fieldSchema?.type !== "string" || typeof value !== "string" || value.trim()) continue;
+      if (fieldSchema?.type !== "string" || typeof value !== "string") continue;
+      const trimmed = value.trim();
       const fieldPointer = `${pointer}/${this.escapeJsonPointerToken(field)}`;
-      errors.push({
-        code: "E211_MODEL_SCHEMA_VIOLATION",
-        type: "MissingField",
-        message: `必填字段 "${field}" 为空`,
-        location: fieldPointer,
-        fixInstruction: `请为 ${fieldPointer} 提供非空字符串`,
-      });
+      if (!trimmed) {
+        // 必填字符串默认非空；Schema 明确声明 minLength: 0 时允许空值。
+        if (fieldSchema.minLength === 0) continue;
+        errors.push({
+          code: "E211_MODEL_SCHEMA_VIOLATION",
+          type: "MissingField",
+          message: `必填字段 "${field}" 为空`,
+          location: fieldPointer,
+          fixInstruction: `请为 ${fieldPointer} 提供非空字符串`,
+        });
+        continue;
+      }
+      if (isDegeneratePlaceholder(trimmed)) {
+        errors.push({
+          code: "E211_MODEL_SCHEMA_VIOLATION",
+          type: "SchemaError",
+          message: `必填字段 "${field}" 仅包含占位符，疑似模型输出坍缩`,
+          location: fieldPointer,
+          fixInstruction: `请为 ${fieldPointer} 提供完整实质内容，不要输出省略号或占位符`,
+        });
+      }
     }
 
     for (const [field, childSchema] of Object.entries(properties)) {
@@ -250,7 +291,37 @@ export class Validator {
     itemSchema: unknown,
     pointer: string,
   ): ValidationError[] {
-    if (!Array.isArray(data) || !itemSchema) return [];
+    if (!Array.isArray(data) || !itemSchema || typeof itemSchema !== "object") return [];
+    const itemRecord = itemSchema as { type?: string; minLength?: number };
+    if (itemRecord.type === "string") {
+      const errors: ValidationError[] = [];
+      data.forEach((item, index) => {
+        if (typeof item !== "string") return;
+        const itemPointer = `${pointer}/${index}`;
+        const trimmed = item.trim();
+        if (!trimmed) {
+          if (itemRecord.minLength === 0) return;
+          errors.push({
+            code: "E211_MODEL_SCHEMA_VIOLATION",
+            type: "MissingField",
+            message: `列表项 "${itemPointer}" 为空`,
+            location: itemPointer,
+            fixInstruction: `请为 ${itemPointer} 提供非空字符串`,
+          });
+          return;
+        }
+        if (isDegeneratePlaceholder(trimmed)) {
+          errors.push({
+            code: "E211_MODEL_SCHEMA_VIOLATION",
+            type: "SchemaError",
+            message: `列表项 "${itemPointer}" 仅包含占位符，疑似模型输出坍缩`,
+            location: itemPointer,
+            fixInstruction: `请为 ${itemPointer} 提供完整实质内容，不要输出省略号或占位符`,
+          });
+        }
+      });
+      return errors;
+    }
     return data.flatMap((item, index) =>
       this.validateRequiredStringFields(item, itemSchema, `${pointer}/${index}`));
   }

@@ -111,4 +111,96 @@ describe("Validator", () => {
     expect(result.valid).toBe(true);
     expect(result.data).toEqual({ name: "有效结果" });
   });
+
+  it("拦截模型坍缩产生的纯占位符输出，并穿透 anyOf 与字符串数组", async () => {
+    const validator = new Validator();
+    const schema = {
+      type: "object",
+      required: ["sub_domains", "boundaries"],
+      properties: {
+        sub_domains: {
+          type: "array",
+          items: {
+            anyOf: [
+              {
+                type: "object",
+                required: ["name", "description"],
+                properties: {
+                  name: { type: "string" },
+                  description: { type: "string" },
+                },
+              },
+              {
+                type: "object",
+                required: ["classification_basis", "name", "description"],
+                properties: {
+                  classification_basis: { type: "string" },
+                  name: { type: "string" },
+                  description: { type: "string" },
+                },
+              },
+            ],
+          },
+        },
+        boundaries: {
+          type: "array",
+          items: { type: "string" },
+        },
+      },
+    };
+
+    const collapsed = await validator.validate(
+      JSON.stringify({
+        sub_domains: [
+          {
+            classification_basis: "按研究对象",
+            name: "形而上学 (Metaphysics)",
+            description: "...",
+          },
+          {
+            classification_basis: "   ",
+            name: "认识论 (Epistemology)",
+            description: "……",
+          },
+        ],
+        boundaries: ["---", ""],
+      }),
+      schema,
+    );
+
+    expect(collapsed.valid).toBe(false);
+    const locations = collapsed.errors?.map((error) => error.location) ?? [];
+    expect(locations).toContain("/sub_domains/0/description");
+    expect(locations).toContain("/sub_domains/1/classification_basis");
+    expect(locations).toContain("/sub_domains/1/description");
+    expect(locations).toContain("/boundaries/0");
+    expect(locations).toContain("/boundaries/1");
+    expect(collapsed.errors?.every((error) => error.code === "E211_MODEL_SCHEMA_VIOLATION")).toBe(true);
+  });
+
+  it("不误杀合法简短内容、数学符号、明确占位词或行内省略号", async () => {
+    const validator = new Validator();
+    const schema = {
+      type: "object",
+      required: ["symbol", "fallback", "range", "items"],
+      properties: {
+        symbol: { type: "string" },
+        fallback: { type: "string" },
+        range: { type: "string" },
+        items: { type: "array", items: { type: "string" } },
+      },
+    };
+
+    const result = await validator.validate(
+      JSON.stringify({
+        symbol: "Q",
+        fallback: "不适用",
+        range: "1...n 与待核实",
+        items: ["待核实", "$x = 0$", "C++"],
+      }),
+      schema,
+    );
+
+    expect(result.valid).toBe(true);
+  });
 });
