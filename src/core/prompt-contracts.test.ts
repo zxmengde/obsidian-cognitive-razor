@@ -180,6 +180,9 @@ describe("生产提示词契约", () => {
     expect(allPromptText).toContain("按研究目标形成的通行领域不得仅因面向实践而排除");
     expect(allPromptText).toContain("研究活动、研发阶段或操作流程本身不作为子领域");
     expect(allPromptText).toContain("自拟标题正文最多12个字符");
+    expect(allPromptText).toContain("禁拼接、扩写、缩略或生造复合词");
+    expect(allPromptText).toContain("禁拼造并列复合词");
+    expect(allPromptText).toContain("禁止为凑条目把笼统讨论或方法分歧拼接成自造长题名");
     expect(allPromptText).toContain("公式、定理与专门理论仅在理解当前主题必需时展开");
     expect(allPromptText).toContain("链接目标的 name 使用“中文名 (English Name)”");
     expect(allPromptText).not.toContain("按辩证法结构（正题");
