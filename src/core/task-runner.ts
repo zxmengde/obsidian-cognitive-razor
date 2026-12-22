@@ -6,6 +6,7 @@ import {
   err,
 } from "../types";
 import type {
+  ConfirmedConcept,
   ILogger,
   TaskRecord,
   Result,
@@ -40,6 +41,7 @@ interface TaskRunnerDependencies {
   schemaRegistry: SchemaRegistry;
   settingsStore: SettingsStore;
   duplicateMergeService?: DuplicateMergeService;
+  buildVaultContext?: (concept: ConfirmedConcept) => Promise<string>;
 }
 
 export class TaskRunner {
@@ -64,6 +66,7 @@ export class TaskRunner {
       responsePipeline,
       schemaRegistry: deps.schemaRegistry,
       logger: deps.logger,
+      buildVaultContext: deps.buildVaultContext,
     });
     const verifyExecutor = new VerifyTaskExecutor({
       providerManager: deps.providerManager,

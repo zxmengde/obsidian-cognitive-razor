@@ -203,6 +203,11 @@ export class CruidCache {
     return this.cruidToFile.has(cruid);
   }
 
+  /** 返回所有已缓存的知识节点文件（纯内存快照，零磁盘 I/O）。 */
+  listFiles(): TFile[] {
+    return [...this.cruidToFile.values()];
+  }
+
   /** 通过当前文件路径获取 cruid，供工作台动作使用。 */
   getCruidByPath(path: string): string | null {
     return this.pathToCruid.get(path) ?? null;

@@ -12,7 +12,7 @@ import type {
 import { buildPhaseJsonSchema, type SchemaRegistry } from "./schema-registry";
 import { getWriteStageDefinition, type StageDefinition } from "./stage-catalog";
 import type { ModelGateway } from "./model-gateway";
-import type { PromptManager } from "./prompt-manager";
+import { insertContextBeforeTask, type PromptManager } from "./prompt-manager";
 import { ResponsePipeline } from "./response-pipeline";
 import { buildStableWriteSchema, decodeWriteEnvelope, usesStableWriteEnvelope } from "./write-output-codec";
 import {
@@ -44,6 +44,8 @@ export interface WriteTaskExecutorDependencies {
   responsePipeline: ResponsePipeline;
   schemaRegistry: SchemaRegistry;
   logger: ILogger;
+  /** 可选：仅在首阶段（core）注入父节点摘要与同类型已有节点名，不破坏系统提示词前缀缓存。 */
+  buildVaultContext?: (concept: ConfirmedConcept) => Promise<string>;
 }
 
 /** Keep the durable draft authoritative. Only omit a field when its exact
@@ -176,12 +178,15 @@ export class WriteTaskExecutor {
     }
 
     const sourcePackage = formatSourcePackage(continuation?.sources);
-    let prompt = this.deps.promptManager.buildPhasedWrite({
-      CTX_META: args.metaContext,
-      CTX_PREVIOUS: [uncoveredContext, sourcePackage].filter(Boolean).join("\n\n"),
-    }, templateResult.value);
+    const vaultContext = args.phase.id === "core" && !canReplay
+      ? await this.deps.buildVaultContext?.(args.concept) ?? "" : "";
     const stageSelection = stableEnvelope ? `\n<write_stage>${args.phase.id}</write_stage>\n` : "";
-    prompt += stageSelection;
+    // 来源清单与库内上下文自带可信标签，放在槽位之外；槽位内的同名标签会被转义。
+    const buildPrompt = (previous: string, ...blocks: string[]) => insertContextBeforeTask(
+      this.deps.promptManager.buildPhasedWrite({ CTX_META: args.metaContext, CTX_PREVIOUS: previous }, templateResult.value),
+      blocks.filter(Boolean).join("\n\n"),
+    ) + stageSelection;
+    const prompt = buildPrompt(uncoveredContext, sourcePackage, vaultContext);
     const request = buildTaskChatRequest(
       "write",
       prompt,
@@ -205,10 +210,7 @@ export class WriteTaskExecutor {
     let conversationInvalidated = false;
     if (!chatResult.ok && canContinue && isInvalidResponseContinuationError(chatResult.error)) {
       conversationInvalidated = true;
-      const fallbackPrompt = this.deps.promptManager.buildPhasedWrite({
-        CTX_META: args.metaContext,
-        CTX_PREVIOUS: `${previousContext}${sourcePackage ? `\n\n${sourcePackage}` : ""}`,
-      }, templateResult.value) + stageSelection;
+      const fallbackPrompt = buildPrompt(previousContext, sourcePackage);
       const fallbackRequest = buildTaskChatRequest(
         "write", fallbackPrompt, args.context.modelSnapshot, wireSchema, args.phase.id,
         args.context.attemptReason,
