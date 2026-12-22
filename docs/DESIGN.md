@@ -9,11 +9,13 @@
 | 设置 | SettingsStore、settings-codec、SettingsApplication | 默认值、校验、串行保存、界面操作 |
 | 模型 | TaskRunner、ProviderManager、ProviderRequestExecutor | 模型快照、协议选择、一次请求及尝试记录 |
 | 传输 | ProviderTransport、provider-stream-codec、provider-errors | Node HTTP / renderer fetch、流解析、错误分类 |
-| 提示词 | PromptManager、prompts、schema-registry | 规则拼装、阶段任务、结构化输出契约 |
+| 提示词 | PromptManager、prompt-hygiene、vault-context-builder、schema-registry | 规则拼装、数据转义与输出清理、库内上下文、结构化输出契约 |
 | 工作流 | Create / Verify / ExpandOrchestrator、WorkflowCoordinator | 确认、入队、阶段结果提交和恢复 |
 | 调度 | TaskQueue、QueueStateStore | 顺序、并发、暂停、取消和调度元数据 |
 | 笔记 | NoteRepository、CruidCache、ContentRenderer | frontmatter、正文、语义链接与节点身份 |
 | 索引与重复 | VectorIndex、SemanticIndexRebuilder、DuplicateManager、DuplicateMergeService | 嵌入、候选、合并预览与提交 |
+| 局部修改 | VerifyFixService、verify-fix-patch | 补丁生成、定位、快照校验与写回 |
+| 红链 | redlink-scanner | 未建节点的识别、排序与批量创建 |
 | 卡片 | CardGenerationService、CardsTaskExecutor | 正文快照、完整结果追加与终态保存 |
 | 界面 | WorkbenchApplication、Svelte 组件 | 发出操作、投影状态与用户确认 |
 
@@ -25,9 +27,15 @@ Define 请求不经过 TaskQueue。确认后按类型目录和标准名称生成
 
 模型结果先校验业务字段，再保存待提交结果；已保存结果可在重载后本地提交。正文快照和提交标识防止恢复时覆盖外部编辑或重复应用阶段。结构链接使用确认时的目录方案，目标路径与名称规范化使用同一规则。
 
+核心阶段首次请求由 `vault-context-builder.ts` 附加 `<vault_context>`：最多两个父节点的「定义」与「边界」（议题为「边界条件」，理论为「局限性」），每个约 550 字符，两节共用篇幅；以及最多 60 个同类型节点名，来自 `CruidCache` 的内存映射。除父节点外不读文件。
+
+`redlink-scanner.ts` 读取 `metadataCache.unresolvedLinks`，不读笔记。带目录的链接按 `directoryScheme` 中最深的匹配目录确定类型，省略上层目录的写法补全为完整路径；多个类型共用目录或只有裸名称时按名称后缀推断，类型可在界面更改。同一目标的不同写法合并计数，裸名称并入同名的带目录红链。`RedlinksPanel` 在元数据缓存的 `resolved` 事件后 500 ms 重扫；批量创建逐条调用 `CreateOrchestrator.confirmCreate`，以链接写明的路径作为目标，遇到服务未配置、模板缺失或插件停止时不再尝试其余条目。
+
 核查由 VerifyOrchestrator 捕获现有笔记并创建工作流；卡片由 CardGenerationService 独立入队。内容提交约束见[核查](REQUIREMENTS.md#核查)与[记忆卡片](REQUIREMENTS.md#记忆卡片)。
 
-`verification-issues.ts` 从标记块解析核查报告（展开与折叠两种呈现），按顶层列表项切分问题，并用引号内原文、再用被提及的标题在报告外定位正文行。`VerifyIssuesPanel` 只读当前文件，修改事件 300 ms 合并一次读取；勾选经 `Vault.process` 重新解析当前内容后写回，行号或标题不符即放弃。存在未处理问题时，可通过 `VerifyFixModal` 调用 `VerifyFixService`（复用 `write` 模型、关闭联网与续传，`prompts/base/operations/verify-fix.md`）生成局部替换/删除补丁，由 `verify-fix-patch.ts` 仅在正文区间做精确唯一锚定与重叠检测；用户确认勾选后经 `Vault.process` 校验全文快照倒序写回，自动按行号偏移在报告中标记 `[x]` 并按需刷新该篇语义索引。
+`verification-issues.ts` 从标记块解析核查报告（展开与折叠两种呈现），按顶层列表项切分问题，并用引号内原文、再用被提及的标题在报告外定位正文行。`VerifyIssuesPanel` 只读当前文件，修改事件 300 ms 合并一次读取；勾选经 `Vault.process` 重新解析当前内容后写回，行号或标题不符即放弃。
+
+`VerifyFixService` 为核查问题（`verify-fix.md`）和用户指令（`revise.md`）生成替换或删除补丁，复用 `write` 模型并关闭联网与续传。`verify-fix-patch.ts` 只在 frontmatter 与核查报告之外的正文中定位：原文须逐字一致且唯一，区间不得重叠；与原文相同的替换不算修改。`PatchReviewModal` 供两种入口共用，由调用方传入生成函数。应用时在 `Vault.process` 回调内核对全文快照，倒序写回；整段删除只收拢接缝处的空行。核查补丁按行数变化换算报告行号后标记 `[x]`，修订不改报告。启用语义索引时，写回后刷新该篇向量。
 
 Define 使用独立的 `AbortController`，等待期间按秒显示已用时间。取消时先中止请求再复位状态，回调据此丢弃迟到结果，输入框清空；取消不写任何持久记录。工作台入口的设置跳转通过 `settings-intent.ts` 传递，设置页收到后滚动到服务组并聚焦第一个连接测试按钮（没有服务时聚焦添加按钮）。
 
@@ -39,7 +47,9 @@ Define 使用独立的 `AbortController`，等待期间按秒显示已用时间�
 
 无障碍：宿主为声明式控件渲染的下拉框、滑块与开关没有可读名称，图标按钮没有按钮角色；`ControlLabeler`（`control-labels.ts`）在设置页打开期间监听内容区，把行名补成 `aria-label`，开关标为 `switch` 并同步 `aria-checked`，可聚焦图标标为 `button`，只补缺失项。它在宿主首次读取控件值时启动（不覆写 `display()`，宿主把它当旧式设置页的回退），关闭设置页时停止；服务编辑框打开期间同样运行。连接测试、任务探针等进行中的按钮用 `aria-disabled` 而非 `disabled`，按钮不失焦，重复点击由进行中判断忽略。用作文字的状态色与强调色用 `--cr-text-warning`、`--cr-text-error`、`--cr-text-accent`，向正文色混合后在深浅主题下都不低于 4.5:1；边框与背景仍用原状态色。
 
-工作台依次为新建概念、当前笔记、任务、相似笔记。当前笔记区显示节点名称、类型与状态，拓展、核查、卡片和核查问题都在这一区；当前文件不是知识节点时只显示一行说明。核查与卡片按对应任务的模型配置判断可用性，与识别概念同一规则。
+工作台依次为新建概念（含待建红链）、当前笔记、任务、相似笔记。当前笔记区显示节点名称、类型与状态，拓展、修订、核查、卡片和核查问题都在这一区；拓展与修订共用一处展开区，同时只开一个。当前文件不是知识节点时只显示一行说明。修订、核查与卡片按对应任务的模型配置判断可用性，与识别概念同一规则。
+
+键盘：`InlinePanel` 在焦点位于面板或工作台空白处时响应 Escape，收起后焦点回到开关按钮；弹窗打开时 Escape 只关闭弹窗。局部修订输入框、红链列表与局部修改弹窗用 Ctrl/Cmd + Enter 执行主操作，输入法组字期间不触发。
 
 ## 语义索引维护
 
