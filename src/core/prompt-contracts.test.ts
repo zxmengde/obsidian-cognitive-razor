@@ -79,7 +79,7 @@ describe("生产提示词契约", () => {
     for (const path of allPaths) {
       const prompt = renderedPrompt(path);
       const isWrite = path.startsWith("phases/");
-      expect(prompt.includes("previously_generated 与历史回答是已通过格式校验的前序草稿")).toBe(isWrite);
+      expect(prompt.includes("previously_generated 与历史回答是前序草稿")).toBe(isWrite);
       expect(prompt.includes("必填字符串确实不适用时写“不适用”")).toBe(isWrite);
     }
   });
@@ -87,25 +87,25 @@ describe("生产提示词契约", () => {
   it("Define 按原指称分别评估类型，不为匹配而改写对象", () => {
     const prompt = renderedPrompt("base/operations/define.md");
 
-    expect(prompt).toContain("按输入的实际指称比较五种知识类型");
-    expect(prompt).toContain("保持原有指称与范围");
-    expect(prompt).toContain("已有符合本规则的标准名时沿用");
+    expect(prompt).toContain("按输入的实际指称分别评估五种知识类型");
+    expect(prompt).toContain("保持原指称与范围");
+    expect(prompt).toContain("通行中英文标准名并全文一致");
     expect(prompt).toContain("正式复合名称保持完整");
-    expect(prompt).toContain("两种语言分别填写纯文本");
+    expect(prompt).toContain("分别填写纯文本中文与英文标准名");
     expect(prompt).toContain("只输出符合本次 API Schema 的 JSON 对象");
   });
 
   it("Tag keeps alias equivalence, retrieval coverage and alias variants and tag identity deduplication", () => {
     const prompt = renderedPrompt("base/operations/tag.md");
 
-    expect(prompt).toContain("其他名称仅收录与原概念指称和范围一致");
-    expect(prompt).toContain("无可靠条目的数组返回 []");
-    expect(prompt).toContain("充分覆盖适用的检索维度");
-    expect(prompt).toContain("先依次列入输入中非空的中文标准名称和英文标准名称");
-    expect(prompt).toContain("繁简字形不同的名称分别保留");
+    expect(prompt).toContain("同指、同范围的通行译名、同义名或简称");
+    expect(prompt).toContain("无可靠项返回 []");
+    expect(prompt).toContain("覆盖适用的直接检索维度");
+    expect(prompt).toContain("先依次列入输入中的非空中文、英文标准名");
+    expect(prompt).toContain("保留规范大小写与不同简繁字形");
     expect(prompt).not.toContain("与输入标准名称写法相同的");
-    expect(prompt).toContain("tags 按 Obsidian 标签身份去重");
-    expect(prompt).toContain("不设数量目标或上限");
+    expect(prompt).toContain("按 Obsidian 标签身份去重");
+    expect(prompt).toContain("不设数量上限");
     expect(prompt).not.toContain("选择少量");
   });
 
@@ -113,19 +113,19 @@ describe("生产提示词契约", () => {
     const prompt = renderedPrompt("base/operations/verify.md");
 
     expect(prompt).toContain("<verification_rules>");
-    expect(prompt).toContain("外部判定及修正事实须有直接相关的可靠证据");
-    expect(prompt).toContain("措辞与证据的支持范围相称");
-    expect(prompt).toContain("未找到来源本身不构成反证");
-    expect(prompt).toContain("外部判断保留对应来源链接");
-    expect(prompt).toContain("逐字引句仅使用已取得的原文");
+    expect(prompt).toContain("外部判定与修正须有直接相关的可靠证据");
+    expect(prompt).toContain("措辞与证据范围相称");
+    expect(prompt).toContain("未找到来源不构成反证");
+    expect(prompt).toContain("外部判断附对应来源链接");
+    expect(prompt).toContain("逐字引句仅用已取得原文");
     expect(prompt).not.toContain("OpenAI Responses API");
   });
 
   it("Verify reports actionable issues and keeps source corrections even when the fact is correct", () => {
     const prompt = renderedPrompt("base/operations/verify.md");
-    expect(prompt).toContain("正确且无需处理的内容不输出");
-    expect(prompt).toContain("事实正确但引证错配仍需报告");
-    expect(prompt).toContain("每项写明问题、原文位置、依据和最小修正");
+    expect(prompt).toContain("正确内容不输出");
+    expect(prompt).toContain("事实正确但引证错配仍须报告");
+    expect(prompt).toContain("每项写明问题、原文位置、依据与最小修正");
     expect(prompt).toContain("本轮未发现需要修改的问题");
     expect(prompt).not.toContain("总体评估:");
     expect(prompt).not.toContain("### 一、 外部有效性核查");
@@ -141,8 +141,8 @@ describe("生产提示词契约", () => {
       expect(prompt).not.toContain("<phase_schema>");
     }
     const cards = renderedPrompt("base/operations/cards.md");
-    expect(cards).toContain("不得用外层代码围栏包裹输出");
-    expect(cards).toContain("不得使用 `\\(`、`\\)`、`\\[`、`\\]` 作为公式定界符");
+    expect(cards).toContain("不得用外层代码围栏包裹");
+    expect(cards).toContain("禁用 `\\(`、`\\)`、`\\[`、`\\]`");
   });
 
   it("叙事阶段把不适用和材料不足分成两种写法", () => {
@@ -167,24 +167,23 @@ describe("生产提示词契约", () => {
       ...phasePaths.map(renderedPrompt),
     ].join("\n");
 
-    expect(allPromptText).toContain("精确细节有疑问时不猜测");
-    expect(allPromptText).toContain("区分相关与因果");
+    expect(allPromptText).toContain("无把握时不猜测");
+    expect(allPromptText).toContain("不混淆相关与因果");
     expect(allPromptText).toContain("父子层级与关联列表按各自关系组织");
-    expect(allPromptText).toContain("禁止为覆盖编造项目");
-    expect(allPromptText).toContain("不混合不同体系或分类维度");
-    expect(allPromptText).toContain("不因已有一套分类而省略其余");
-    expect(allPromptText).toContain("同一划分依据和归属规则的异名标准合并");
+    expect(allPromptText).toContain("禁止编造或自造兜底项");
+    expect(allPromptText).toContain("同组维度与粒度一致");
+    expect(allPromptText).toContain("仅呈现有实质区分价值的主流通行分类维度");
+    expect(allPromptText).toContain("异名同依据标准合并");
     expect(allPromptText).toContain("不为增加组数自造标准");
-    expect(allPromptText).toContain("不同标准的名称须能区分，同一标准名称保持一致");
-    expect(allPromptText).toContain("跨组交叉不因此删除条目");
-    expect(allPromptText).toContain("按研究目标形成的通行领域不得仅因面向实践而排除");
-    expect(allPromptText).toContain("研究活动、研发阶段或操作流程本身不作为子领域");
-    expect(allPromptText).toContain("自拟标题正文最多12个字符");
-    expect(allPromptText).toContain("禁拼接、扩写、缩略或生造复合词");
-    expect(allPromptText).toContain("禁拼造并列复合词");
-    expect(allPromptText).toContain("禁止为凑条目把笼统讨论或方法分歧拼接成自造长题名");
-    expect(allPromptText).toContain("公式、定理与专门理论仅在理解当前主题必需时展开");
-    expect(allPromptText).toContain("链接目标的 name 使用“中文名 (English Name)”");
+    expect(allPromptText).toContain("classification_basis 只写简短维度名或标准名");
+    expect(allPromptText).toContain("跨组交叉保留条目");
+    expect(allPromptText).toContain("面向实践应用的通行领域可列入");
+    expect(allPromptText).toContain("活动、研发阶段或流程不作子领域");
+    expect(allPromptText).toContain("最多12个字符");
+    expect(allPromptText).toContain("禁拼造复合词或伪译名");
+    expect(allPromptText).toContain("不拼造自造长题名");
+    expect(allPromptText).toContain("公式与定理按理解需要展开");
+    expect(allPromptText).toContain("链接目标的 name 用“中文名 (English Name)”");
     expect(allPromptText).not.toContain("按辩证法结构（正题");
     expect(allPromptText).not.toContain("每个事件锚定具体的人名和年份");
     expect(allPromptText).not.toContain("严格遵循 MECE 原则");

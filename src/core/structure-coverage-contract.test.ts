@@ -32,9 +32,8 @@ describe("structure coverage contract", () => {
     }
     expect(schemaRegistry.getSchema("theory").properties?.sub_theories?.description).toContain("直属理论子项");
     expect((await manager.preloadAllTemplates()).ok).toBe(true);
-    expect(manager.build("verify", { CTX_META: "合成元数据", CTX_CURRENT: "合成正文" })).toContain("关联清单检查实际关系");
-    expect(manager.build("verify", { CTX_META: "合成元数据", CTX_CURRENT: "合成正文" })).toContain("层级划分检查父项范围、直属层级、覆盖");
-    expect(manager.build("verify", { CTX_META: "合成元数据", CTX_CURRENT: "合成正文" })).toContain("组内混用不同分类依据或关系须报告");
+    expect(manager.build("verify", { CTX_META: "合成元数据", CTX_CURRENT: "合成正文" })).toContain("关联清单与别名检查实际关系和同指性");
+    expect(manager.build("verify", { CTX_META: "合成元数据", CTX_CURRENT: "合成正文" })).toContain("层级分类检查父项范围、直属层级、同组维度一致性");
     expect(manager.build("define", { CTX_INPUT: "合成对象" })).not.toMatch(/博弈论|量子力学|神经突触/);
     for (const type of ["domain", "issue", "theory", "entity", "mechanism"] as const) {
       expect(JSON.stringify(schemaRegistry.getSchema(type))).not.toMatch(/例如|主要/);
@@ -50,19 +49,17 @@ describe("structure coverage contract", () => {
     const prompt = manager.buildPhasedWrite({ CTX_META: "合成上下文", CTX_PREVIOUS: "合成已验证草稿" }, loaded.value);
     const schema = buildPhaseJsonSchema(schemaRegistry.getSchema(type), getWriteStageDefinition(type, "structure")!.fields);
     const request = buildTaskChatRequest("write", prompt, { providerId: "test", model: "fixture", capabilities: DEFAULT_MODEL_CAPABILITIES }, schema, "structure");
-    expect(request.messages[0].content).toContain("只写证据支持或可高置信确认");
+    expect(request.messages[0].content).toContain("只写高置信或有证据支持的内容");
     const system = request.messages[0].content;
     const hierarchy = request.messages.at(-1)?.content ?? "";
     expect(system).not.toContain("<hierarchy_rules>");
-    expect(hierarchy).toContain("子项范围的并集等于父项范围");
-    expect(hierarchy).toContain("保持输入的父项范围");
+    expect(hierarchy).toContain("以覆盖父项范围为目标");
+    expect(hierarchy).toContain("保持父项范围");
     expect(hierarchy).toContain("只列直属下一层");
-    expect(hierarchy).toContain("同组使用同一分类依据、直接关系和相当粒度");
-    expect(hierarchy).toContain("不混合不同体系或分类维度");
-    expect(hierarchy).toContain("各组仍须满足该字段的关系");
-    expect(hierarchy).toContain("不因已有一套分类而省略其余");
-    expect(hierarchy).toContain("跨组交叉不因此删除条目");
-    expect(hierarchy).toContain("禁止为覆盖编造项目");
+    expect(hierarchy).toContain("同组维度与粒度一致");
+    expect(hierarchy).toContain("仅呈现有实质区分价值的主流通行分类维度");
+    expect(hierarchy).toContain("跨组交叉保留条目");
+    expect(hierarchy).toContain("禁止编造或自造兜底项");
     expect(hierarchy.match(/<hierarchy_rules>/g) ?? []).toHaveLength(1);
     expect(hierarchy).toContain("父子层级与关联列表按各自关系组织");
     expect(system).toContain("task_instruction 指定的业务字段");
@@ -88,7 +85,7 @@ describe("structure coverage contract", () => {
     expect((await executor.execute(task, new AbortController().signal, { modelSnapshot: model, attemptReason: "initial" })).ok).toBe(true);
     expect(sent?.previousResponseId).toBeUndefined(); expect(sent?.promptCacheKey).not.toBe("unmatched-key");
     expect(JSON.stringify(sent?.messages)).not.toContain("OLD_SYSTEM_MARKER"); expect(JSON.stringify(sent?.messages)).not.toContain("OLD_HISTORY_MARKER");
-    expect(JSON.stringify(sent?.messages)).toContain("子项范围的并集等于父项范围"); expect(JSON.stringify(sent?.messages)).toContain("旧的已验证草稿仍是数据");
+    expect(JSON.stringify(sent?.messages)).toContain("以覆盖父项范围为目标"); expect(JSON.stringify(sent?.messages)).toContain("旧的已验证草稿仍是数据");
   });
   it.each([0, 1, 208])("retains %s valid entries through schema validation and note rendering", async count => {
     const entries = Array.from({ length: count }, (_, index) => ({ name: index === 207 ? "候选0" : `候选${index}`, description: index > 204 ? "合理相近或交叉的合成候选" : "合成关系说明" }));

@@ -17,6 +17,5 @@
 
 <task_instruction>
 生成 definition、axioms、logical_structure、core_predictions、limitations。
-definition 界定核心主张与解释范围；axioms 逐项标明公理、经验假设、理想化或定义，并说明采用依据；未采用公理化形式的理论按实际前提表述。
-logical_structure 解释从前提到结论的关键推理；core_predictions 区分可检验预测与形式推论；limitations 说明适用范围、已知反例与未解决的困难。
+分别说明核心主张与解释范围、前提/公理/理想化及其依据（非公理化理论按实际前提写）、关键推理结构、可检验预测与形式推论、适用范围与已知反例或困难。
 </task_instruction>

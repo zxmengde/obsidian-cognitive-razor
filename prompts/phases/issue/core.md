@@ -17,6 +17,5 @@
 
 <task_instruction>
 生成 definition、core_tension、significance、epistemic_barrier、counter_intuition。
-definition 界定待解问题的对象、范围与判定要求；core_tension 解释互相冲突的要求或未决关系；significance 解释解答对认识与实践的影响；epistemic_barrier 解释阻碍解答的知识与方法限制。
-counter_intuition 指明有依据的常见直觉、与事实或论证的差异及原因；没有实质差异时写“不适用”。
+分别界定待解问题与判定要求、核心冲突或未决张力、认识与实践意义、阻碍解答的知识与方法限制，以及常见直觉与事实的实质差异（无实质差异写“不适用”）。
 </task_instruction>

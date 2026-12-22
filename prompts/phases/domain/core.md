@@ -17,8 +17,5 @@
 
 <task_instruction>
 生成 definition、core_questions、methodology、boundaries。
-definition 界定研究对象、领域范围与本笔记采用的概念口径，区分知识领域与相关研究活动。
-core_questions 解释该领域试图回答的关键问题，以及获得答案需要知道什么。
-methodology 说明关键方法如何回答这些问题，交代依据、适用条件与失效情形。
-boundaries 区分研究范围约定、方法限制与证据限制；划界存在争议时说明各立场的依据。
+definition 界定研究对象、范围与本笔记口径（区分知识领域与研究活动）；core_questions 说明核心待解问题；methodology 说明关键方法及其依据、条件与失效情形；boundaries 区分范围约定、方法限制与证据限制。
 </task_instruction>

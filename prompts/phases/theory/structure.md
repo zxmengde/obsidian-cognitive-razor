@@ -19,7 +19,5 @@
 
 <task_instruction>
 生成 sub_theories、entities、mechanisms。
-sub_theories 只列与本理论有直接包含或专门化关系的子理论，description 说明专门化的前提或范围；竞争理论、历史前身和应用领域不列为子理论。
-entities 只列本理论直接使用且可独立命名的对象，说明其对解释或推导的作用，不重写完整定义。通用对象可以列入；仅经某子理论间接关联的对象不列入。
-mechanisms 只列本理论直接使用、由对象相互作用产生变化的过程；process 说明变化步骤，function 说明其解释作用。定律、定理和推导步骤不列为机制；没有可靠机制时返回 []。
+sub_theories 只列直接包含或专门化的子理论（竞争理论、历史前身与应用领域不列入）；entities 只列本理论直接使用且可独立命名的对象及其作用；mechanisms 只列本理论直接使用的相互作用变化过程（定律、定理与推导步骤不作机制）。
 </task_instruction>

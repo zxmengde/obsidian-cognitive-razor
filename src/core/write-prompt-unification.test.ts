@@ -28,22 +28,18 @@ describe("default Write prompt separates shared policy, task and field semantics
         }
         if (phase.fields.includes("holistic_understanding")) {
           const latest = request.messages.at(-1)?.content ?? "";
-          expect(latest).toContain("`### 本体论`、`### 认识论`、`### 目的与功能`、`### 实践和价值`");
-          expect(latest).toContain("不加冒号副标题");
-          expect(latest).toContain("字段末尾按专业主题用三级标题展开额外补充");
-          expect(system).not.toContain("### 本体论");
+          expect(latest).toContain("自选 2–4 个最核心的高阶视角作为三级标题");
+          expect(latest).not.toContain("### 本体论");
+          expect(system).not.toContain("高阶视角");
         }
         expect(system.match(/<knowledge_policy>/g)).toHaveLength(1);
         expect(system).not.toContain("<hierarchy_rules>");
         expect(system.match(/<writing_rules>/g)).toHaveLength(1);
-        expect(system).toContain("专业指南条目");
-        expect(system).toContain("长短服从解释需要");
-        expect(system).toContain("禁用陪衬性的否定对照");
-        expect(system).toContain("核心术语首次出现处加粗");
-        expect(system).toContain("为什么成立、具体如何运作及条件如何影响结果");
+        expect(system).toContain("专业知识条目");
+        expect(system).toContain("求密不求长");
+        expect(system).toContain("不跨节重复展开");
         expect(system).not.toContain("科学总类");
-        expect(system).toContain("各节承担不同问题");
-        expect(system.length).toBeLessThan(1500);
+        expect(system.length).toBeLessThan(1000);
         expect(system).not.toMatch(/学科名|量子|统计热力学|费米|宁可保留|几何学与|应用、设计和实践导向的分支/);
         expect(request.messages.map(message => message.content).join("\n")).not.toMatch(/例如|示例：|反例：/);
         expect(request.messages.map(message => message.content).join("\n")).not.toContain("<phase_instructions>");
@@ -52,7 +48,7 @@ describe("default Write prompt separates shared policy, task and field semantics
         if (phase.id === "structure") {
           const hierarchy = request.messages.at(-1)?.content ?? "";
           expect(hierarchy.match(/<hierarchy_rules>/g) ?? []).toHaveLength(1);
-          for (const rule of ["每套分类以子项范围的并集等于父项范围", "保持输入的父项范围", "只列直属下一层", "禁止为覆盖编造项目", "同组使用同一分类依据、直接关系和相当粒度", "不混合不同体系或分类维度", "各组仍须满足该字段的关系", "不得自造合并项或兜底项", "classification_basis"]) {
+          for (const rule of ["以覆盖父项范围为目标", "保持父项范围", "只列直属下一层", "禁止编造或自造兜底项", "同组维度与粒度一致", "仅呈现有实质区分价值的主流通行分类维度", "classification_basis"]) {
             expect(hierarchy).toContain(rule);
           }
           const task = /<task_instruction>([\s\S]*?)<\/task_instruction>/.exec(prompt)![1].trim();
@@ -84,8 +80,8 @@ describe("default Write prompt separates shared policy, task and field semantics
           expect(schema.properties?.historical_genesis?.description).toBe("历史形成与关键转折。自拟三级标题遵循公共标题规则，有依据的时期写在括号里。");
         }
         if (phase.fields.includes("holistic_understanding")) {
-          expect(request.messages.at(-1)?.content).toContain("`### 本体论`、`### 认识论`、`### 目的与功能`、`### 实践和价值`");
-          expect(system).not.toContain("### 本体论");
+          expect(request.messages.at(-1)?.content).toContain("自选 2–4 个最核心的高阶视角作为三级标题");
+          expect(system).not.toContain("高阶视角");
         }
       }
     }

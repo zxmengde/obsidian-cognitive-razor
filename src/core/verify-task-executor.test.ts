@@ -61,9 +61,9 @@ describe("VerifyTaskExecutor", () => {
       ? (body.input as Array<{ role: string; content: Array<{ text: string }> }>).find((message) => message.role === "developer")?.content[0]?.text
       : body.instructions;
     expect(effectiveInstructions).toContain("输出 Markdown 问题列表");
-    expect(effectiveInstructions).toContain("行内公式仅使用单个美元符号定界");
-    expect(effectiveInstructions).toContain("独立公式仅使用双美元符号定界");
-    expect(effectiveInstructions).toContain("不得使用 `\\(`、`\\)`、`\\[`、`\\]` 作为公式定界符");
+    expect(effectiveInstructions).toContain("行内用 $");
+    expect(effectiveInstructions).toContain("独立用各独占一行的 $$");
+    expect(effectiveInstructions).toContain("禁用 `\\(`、`\\)`、`\\[`、`\\]`");
     expect(effectiveInstructions).not.toContain("<output_schema>");
     expect(body.text).toBeUndefined();
     expect(body.previous_response_id).toBeUndefined();

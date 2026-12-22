@@ -175,14 +175,14 @@ describe("Gemini write contents prefix", () => {
     expect(core.messages[0].content).toContain("<knowledge_policy>");
     expect(core.messages[0].content).toContain("<web_search_policy>");
     expect(core.messages[0].content).toContain("生成 definition、core_questions、methodology、boundaries。");
-    expect(core.messages[0].content).not.toContain("### 本体论");
+    expect(core.messages[0].content).not.toContain("高阶视角");
     expect(core.messages[0].content).not.toContain("<hierarchy_rules>");
     expect(narrative.messages.slice(0, 2)).toEqual([
       core.messages[0],
       { role: "assistant", content: answers.core },
     ]);
     expect(narrative.messages.at(-1)?.content).toContain("生成 historical_genesis 与 holistic_understanding。");
-    expect(narrative.messages.at(-1)?.content).toContain("`### 本体论`");
+    expect(narrative.messages.at(-1)?.content).toContain("自选 2–4 个最核心的高阶视角作为三级标题");
     expect(narrative.messages.at(-1)?.content).not.toContain("<knowledge_policy>");
     expect(structure.messages.slice(0, narrative.messages.length)).toEqual(narrative.messages);
     expect(structure.messages.at(-2)).toEqual({ role: "assistant", content: answers.narrative });

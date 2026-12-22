@@ -17,7 +17,7 @@
 
 <task_instruction>
 生成 historical_genesis、holistic_understanding、boundary_conditions。
-historical_genesis 解释问题如何形成、争论在何处分叉；有证据的时期写入相应三级标题的括号。
+historical_genesis 解释问题形成与争论分叉，有据时期入三级标题括号。
 {{BASE_HOLISTIC_RULES}}
-各回答的论证与边界分开说明，不把后出现的立场写成已解决争论。boundary_conditions 说明各回答成立或失效的条件。
+boundary_conditions 说明主要立场的成立与失效条件。
 </task_instruction>

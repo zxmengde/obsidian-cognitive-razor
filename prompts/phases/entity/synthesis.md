@@ -18,6 +18,5 @@
 <task_instruction>
 生成 holistic_understanding、composition、examples、counter_examples。
 {{BASE_HOLISTIC_RULES}}
-综合理解与已生成的属性、状态衔接。composition.has_parts 只列直接构成部分，composition.part_of 只写直接所属系统，不混入上位类别；没有所属系统时写“不适用”。
-examples 列出满足定义的实例，counter_examples 列出易混淆但不满足定义的对象并说明判别依据；当前对象为单一实例时不将其属性当成实例。
+composition.has_parts 只列直接构成部分，composition.part_of 只写直接所属系统，不混入上位类别（无则写“不适用”）；examples 与 counter_examples 分别列满足定义的实例与易混淆反例（单一实例不把属性当实例）。
 </task_instruction>

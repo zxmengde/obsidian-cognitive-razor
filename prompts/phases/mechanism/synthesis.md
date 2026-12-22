@@ -18,5 +18,5 @@
 <task_instruction>
 生成 holistic_understanding。
 {{BASE_HOLISTIC_RULES}}
-综合机制的解释层级、证据、适用范围与实际应用，不重抄因果链，不把自然过程的结果写成过程自身追求的目标。
+不重抄因果链，不把自然结果写成过程自身追求的目标。
 </task_instruction>
