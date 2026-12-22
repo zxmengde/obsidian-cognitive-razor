@@ -44,6 +44,7 @@ describe("生产提示词契约", () => {
     "base/operations/tag.md",
     "base/operations/verify.md",
     "base/operations/verify-fix.md",
+    "base/operations/revise.md",
     "base/operations/merge.md",
     "base/operations/cards.md",
   ];
@@ -55,7 +56,7 @@ describe("生产提示词契约", () => {
   const allPaths = [...operationPaths, ...phasePaths];
 
   it("所有操作与分阶段模板均使用 system → context → final task 结构", () => {
-    expect(allPaths).toHaveLength(20);
+    expect(allPaths).toHaveLength(21);
     for (const path of allPaths) {
       assertPromptStructure(renderedPrompt(path));
     }

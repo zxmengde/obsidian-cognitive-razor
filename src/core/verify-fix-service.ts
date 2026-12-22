@@ -1,19 +1,18 @@
 /**
- * 核查问题精准补丁修复服务（方案 1：局部 Diff 审阅 + 一键应用）。
+ * 正文局部修改服务：按核查问题（verify-fix）或用户指令（revise）生成补丁，审阅后写回。
  *
- * 直接复用当前生效的 write 模型（关闭联网搜索与响应续传，仅按核查报告中的
- * 证据输出严格 JSON Schema 的原子替换补丁），写回前严格校验文件全文快照，
- * 绝不覆盖并发编辑。
+ * 复用当前生效的 write 模型，关闭联网搜索与响应续传；写回前核对全文快照，
+ * 不覆盖生成之后的编辑。
  */
 
 import { TFile, type App } from "obsidian";
-import { err, ok, toErr, type ILogger, type Result } from "../types";
+import { err, ok, toErr, type ILogger, type Result, type TaskModelSnapshot } from "../types";
 import type { SettingsStore } from "../data/settings-store";
 import type { PromptManager } from "./prompt-manager";
 import type { ModelGateway } from "./model-gateway";
 import type { ResponsePipeline } from "./response-pipeline";
 import type { SchemaRegistry } from "./schema-registry";
-import { VERIFY_FIX_PROMPT_TEMPLATE_KEY } from "./prompt-catalog";
+import { REVISE_PROMPT_TEMPLATE_KEY, VERIFY_FIX_PROMPT_TEMPLATE_KEY } from "./prompt-catalog";
 import { resolveTaskModelSnapshot } from "./task-model-resolver";
 import { buildTaskChatRequest } from "./task-execution-support";
 import { readVerificationReport, type VerificationIssue } from "./verification-issues";
@@ -25,7 +24,10 @@ import {
   type VerifyFixPatchItem,
 } from "./verify-fix-patch";
 
+export type VerifyFixPlanMode = "verify-fix" | "revise";
+
 export interface VerifyFixPlan {
+  mode: VerifyFixPlanMode;
   filePath: string;
   snapshot: string;
   issues: VerificationIssue[];
@@ -54,98 +56,114 @@ export interface VerifyFixServiceDeps {
 export class VerifyFixService {
   constructor(private readonly deps: VerifyFixServiceDeps) {}
 
-  async generateFixPlan(filePath: string, signal?: AbortSignal): Promise<Result<VerifyFixPlan>> {
+  /** 按核查报告中未处理的问题生成补丁。 */
+  generateFixPlan(filePath: string, signal?: AbortSignal): Promise<Result<VerifyFixPlan>> {
+    return this.generatePlan("verify-fix", VERIFY_FIX_PROMPT_TEMPLATE_KEY, filePath, signal, (snapshot, body) => {
+      const report = readVerificationReport(snapshot);
+      if (!report) return err("E101_INVALID_INPUT", "当前笔记没有可处理的事实核查报告");
+      const issues = report.issues.filter((issue) => !issue.resolved);
+      if (issues.length === 0) return err("E101_INVALID_INPUT", "当前没有未处理的核查问题");
+      return ok({
+        issues,
+        prompt: this.deps.promptManager.buildVerifyFix({
+          CTX_BODY: body,
+          CTX_ISSUES: issues.map((issue, index) => `[${index + 1}] ${issue.text}`).join("\n\n"),
+        }),
+      });
+    });
+  }
+
+  /** 按用户指令（可附参考摘录）生成补丁。 */
+  generateRevisionPlan(filePath: string, instruction: string, signal?: AbortSignal): Promise<Result<VerifyFixPlan>> {
+    const text = instruction.trim();
+    return this.generatePlan("revise", REVISE_PROMPT_TEMPLATE_KEY, filePath, signal, (_snapshot, body) => {
+      if (!text) return err("E101_INVALID_INPUT", "请输入需要修改或补充的内容说明");
+      return ok({
+        // 指令当作唯一一条问题，复用同一套锚定与遗漏提示；它不对应报告中的任何行。
+        issues: [{ line: -1, title: text.split(/\r?\n/, 1)[0].slice(0, 60), text, resolved: false }],
+        prompt: this.deps.promptManager.buildRevise({ CTX_BODY: body, CTX_INSTRUCTION: text }),
+      });
+    });
+  }
+
+  private async generatePlan(
+    mode: VerifyFixPlanMode,
+    templateKey: string,
+    filePath: string,
+    signal: AbortSignal | undefined,
+    prepare: (snapshot: string, editableBody: string) => Result<{ issues: VerificationIssue[]; prompt: string }>,
+  ): Promise<Result<VerifyFixPlan>> {
     const startTime = Date.now();
     try {
-      const abstractFile = this.deps.app.vault.getAbstractFileByPath(filePath);
-      if (!(abstractFile instanceof TFile)) {
-        return err("E301_FILE_NOT_FOUND", `找不到笔记文件: ${filePath}`);
-      }
+      const file = this.deps.app.vault.getAbstractFileByPath(filePath);
+      if (!(file instanceof TFile)) return err("E301_FILE_NOT_FOUND", `找不到笔记文件: ${filePath}`);
+      if (!this.deps.promptManager.hasTemplate(templateKey)) return err("E405_TEMPLATE_INVALID", "局部修改提示词模板未加载");
 
-      const snapshot = await this.deps.app.vault.read(abstractFile);
-      const report = readVerificationReport(snapshot);
-      if (!report) {
-        return err("E101_INVALID_INPUT", "当前笔记没有可处理的事实核查报告");
-      }
+      const model = this.resolveModel();
+      if (!model.ok) return model;
 
-      const unresolved = report.issues.filter((issue) => !issue.resolved);
-      if (unresolved.length === 0) {
-        return err("E101_INVALID_INPUT", "当前没有未处理的核查问题");
-      }
-
-      if (!this.deps.promptManager.hasTemplate(VERIFY_FIX_PROMPT_TEMPLATE_KEY)) {
-        return err("E405_TEMPLATE_INVALID", "核查修复提示词模板未加载");
-      }
-
-      const settings = this.deps.settingsStore.getSettings();
-      const baseSnapshot = resolveTaskModelSnapshot(settings, "write");
-      const provider = baseSnapshot.providerSnapshot;
-      if (!provider || !provider.enabled || provider.apiFormat === "disabled" || !baseSnapshot.model) {
-        return err("E401_PROVIDER_NOT_CONFIGURED", "请先在设置中为撰写任务配置可用的服务与模型");
-      }
-
-      // 核查证据已在报告中，修复阶段显式关闭联网与续传，仅做精准局部修稿。
-      const fixSnapshot = {
-        ...baseSnapshot,
-        capabilities: {
-          ...baseSnapshot.capabilities,
-          nativeWebSearch: false,
-          responseContinuation: false,
-        },
-      };
-
+      const snapshot = await this.deps.app.vault.read(file);
       const { editableBody } = extractEditableBody(snapshot);
-      if (!editableBody.trim()) {
-        return err("E101_INVALID_INPUT", "当前笔记正文为空，无法生成修复补丁");
-      }
+      if (!editableBody.trim()) return err("E101_INVALID_INPUT", "当前笔记正文为空，无法生成修改建议");
+      const prepared = prepare(snapshot, editableBody);
+      if (!prepared.ok) return prepared;
+      const { issues, prompt } = prepared.value;
 
-      const formattedIssues = unresolved
-        .map((issue, index) => `[${index + 1}] ${issue.text}`)
-        .join("\n\n");
-
-      const prompt = this.deps.promptManager.buildVerifyFix({
-        CTX_BODY: editableBody,
-        CTX_ISSUES: formattedIssues,
-      });
       const schema = this.deps.schemaRegistry.getVerifyFixSchema();
-      const request = buildTaskChatRequest("write", prompt, fixSnapshot, schema, "verify-fix", "initial");
-
-      const chatResult = await this.deps.providerManager.chat(request, signal);
-      if (!chatResult.ok) return chatResult;
-
-      const finishError = this.deps.responsePipeline.checkFinishReason("verify-fix", chatResult.value);
-      if (finishError && !finishError.ok) return finishError;
-
+      const response = await this.deps.providerManager.chat(
+        buildTaskChatRequest("write", prompt, model.value, schema, mode, "initial"),
+        signal,
+      );
+      if (!response.ok) return response;
+      const finishError = this.deps.responsePipeline.checkFinishReason<VerifyFixPlan>(mode, response.value);
+      if (finishError) return finishError;
       const validated = await this.deps.responsePipeline.validate<{ patches: RawVerifyFixPatch[] }>({
-        taskId: "verify-fix",
-        rawOutput: chatResult.value.content,
+        taskId: mode,
+        rawOutput: response.value.content,
         schema,
       });
       if (!validated.ok) return validated;
 
-      const patches = validateAndAnchorPatches(snapshot, unresolved, validated.value.patches);
+      // 修订只有一条指令，模型填错序号时也不丢弃补丁。
+      const raw = mode === "revise"
+        ? validated.value.patches.map((patch) => ({ ...patch, issueIndex: 1 }))
+        : validated.value.patches;
+      const patches = validateAndAnchorPatches(snapshot, issues, raw);
       const elapsedMs = Date.now() - startTime;
-      this.deps.logger.info("VerifyFixService", "核查修复补丁生成完成", {
+      this.deps.logger.info("VerifyFixService", "局部修改补丁生成完成", {
         filePath,
-        issueCount: unresolved.length,
+        mode,
         patchCount: patches.length,
-        readyCount: patches.filter((p) => p.status === "ready").length,
+        readyCount: patches.filter((patch) => patch.status === "ready").length,
         elapsedMs,
       });
-
       return ok({
+        mode,
         filePath,
         snapshot,
-        issues: unresolved,
+        // 修订不对应报告条目，写回时不得标记 [x]。
+        issues: mode === "revise" ? [] : issues,
         patches,
-        providerId: fixSnapshot.providerId,
-        model: fixSnapshot.model,
+        providerId: model.value.providerId,
+        model: model.value.model,
         elapsedMs,
       });
     } catch (error) {
-      this.deps.logger.error("VerifyFixService", "生成核查修复补丁失败", error as Error, { filePath });
-      return toErr(error, "E500_INTERNAL_ERROR", "生成核查修复补丁失败");
+      this.deps.logger.error("VerifyFixService", "生成局部修改补丁失败", error as Error, { filePath, mode });
+      return toErr(error, "E500_INTERNAL_ERROR", "生成局部修改补丁失败");
     }
+  }
+
+  private resolveModel(): Result<TaskModelSnapshot> {
+    const snapshot = resolveTaskModelSnapshot(this.deps.settingsStore.getSettings(), "write");
+    const provider = snapshot.providerSnapshot;
+    if (!provider?.enabled || provider.apiFormat === "disabled" || !snapshot.model) {
+      return err("E401_PROVIDER_NOT_CONFIGURED", "请先在设置中为撰写任务配置可用的服务与模型");
+    }
+    return ok({
+      ...snapshot,
+      capabilities: { ...snapshot.capabilities, nativeWebSearch: false, responseContinuation: false },
+    });
   }
 
   async applyFixPlan(plan: VerifyFixPlan, selectedPatchIds: string[]): Promise<Result<VerifyFixApplyResult>> {
@@ -168,14 +186,14 @@ export class VerifyFixService {
       });
 
       if (!outcome.ok) {
-        return err("E320_TASK_CONFLICT", "笔记在生成补丁后已被修改，请重新生成修复补丁");
+        return err("E320_TASK_CONFLICT", "生成建议后笔记已被修改，请重新生成");
       }
 
       if (outcome.appliedCount > 0) {
         this.deps.onAfterBodyModified?.(plan.filePath);
       }
 
-      this.deps.logger.info("VerifyFixService", "核查修复补丁已应用", {
+      this.deps.logger.info("VerifyFixService", "局部修改补丁已应用", {
         filePath: plan.filePath,
         appliedCount: outcome.appliedCount,
         resolvedCount: outcome.resolvedIssueLines.length,
@@ -186,8 +204,8 @@ export class VerifyFixService {
         resolvedCount: outcome.resolvedIssueLines.length,
       });
     } catch (error) {
-      this.deps.logger.error("VerifyFixService", "应用核查修复补丁失败", error as Error, { filePath: plan.filePath });
-      return toErr(error, "E500_INTERNAL_ERROR", "应用核查修复补丁失败");
+      this.deps.logger.error("VerifyFixService", "应用局部修改补丁失败", error as Error, { filePath: plan.filePath });
+      return toErr(error, "E500_INTERNAL_ERROR", "应用局部修改补丁失败");
     }
   }
 }

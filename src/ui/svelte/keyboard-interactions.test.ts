@@ -54,10 +54,10 @@ describe("keyboard interaction safety", () => {
     try {
       ui.flushSync(); await Promise.resolve(); ui.flushSync();
       const actions = target.querySelectorAll<HTMLButtonElement>('.cr-note-action');
-      expect(actions).toHaveLength(3);
-      expect(Array.from(actions, button => button.textContent?.trim())).toEqual([i18n.messages.workbench.product.expandTitle, i18n.messages.workbench.buttons.verify, i18n.messages.cards.generate]);
+      expect(actions).toHaveLength(4);
+      expect(Array.from(actions, button => button.textContent?.trim())).toEqual([i18n.messages.workbench.product.expandTitle, i18n.messages.workbench.product.reviseTitle, i18n.messages.workbench.buttons.verify, i18n.messages.cards.generate]);
       expect(target.querySelector('.cr-note-action-description')).toBeNull();
-      expect(Array.from(actions, button => button.title)).toEqual([i18n.messages.workbench.product.expandDesc, i18n.messages.workbench.product.verifyDesc, i18n.messages.workbench.product.cardsDesc]);
+      expect(Array.from(actions, button => button.title)).toEqual([i18n.messages.workbench.product.expandDesc, i18n.messages.workbench.product.reviseDesc, i18n.messages.workbench.product.verifyDesc, i18n.messages.workbench.product.cardsDesc]);
       for (const button of Array.from(actions)) {
         expect(button.tagName).toBe('BUTTON'); expect(button.type).toBe('button');
         expect(button.classList.contains('cr-btn-secondary')).toBe(true);
@@ -69,17 +69,17 @@ describe("keyboard interaction safety", () => {
       expect(actions[0].getAttribute('aria-expanded')).toBe('true'); expect(prepare).toHaveBeenCalledOnce();
       actions[0].click(); ui.flushSync(); expect(actions[0].getAttribute('aria-expanded')).toBe('false');
       expect(target.querySelector('.cr-inline-panel--expanded')).toBeNull();
-      actions[1].click(); actions[1].click(); ui.flushSync();
-      expect(verify).toHaveBeenCalledExactlyOnceWith('Synthetic.md');
-      expect(actions[1].disabled).toBe(true); expect(actions[1].getAttribute('aria-busy')).toBe('true');
-      releaseVerify({ ok: true, value: 'verify-workflow' });
-      await vi.waitFor(() => { ui.flushSync(); expect(actions[1].disabled).toBe(false); });
       actions[2].click(); actions[2].click(); ui.flushSync();
-      expect(cards).toHaveBeenCalledExactlyOnceWith('Synthetic.md');
+      expect(verify).toHaveBeenCalledExactlyOnceWith('Synthetic.md');
       expect(actions[2].disabled).toBe(true); expect(actions[2].getAttribute('aria-busy')).toBe('true');
-      releaseCards({ ok: true, value: 'Synthetic-decks.md' });
+      releaseVerify({ ok: true, value: 'verify-workflow' });
       await vi.waitFor(() => { ui.flushSync(); expect(actions[2].disabled).toBe(false); });
-      expect(actions[1].hasAttribute('aria-expanded')).toBe(false); expect(actions[2].hasAttribute('aria-expanded')).toBe(false);
+      actions[3].click(); actions[3].click(); ui.flushSync();
+      expect(cards).toHaveBeenCalledExactlyOnceWith('Synthetic.md');
+      expect(actions[3].disabled).toBe(true); expect(actions[3].getAttribute('aria-busy')).toBe('true');
+      releaseCards({ ok: true, value: 'Synthetic-decks.md' });
+      await vi.waitFor(() => { ui.flushSync(); expect(actions[3].disabled).toBe(false); });
+      expect(actions[2].hasAttribute('aria-expanded')).toBe(false); expect(actions[3].hasAttribute('aria-expanded')).toBe(false);
     } finally {
       releaseVerify?.({ ok: false, error: { code: 'E101_INVALID_INPUT' } });
       releaseCards?.({ ok: false, error: { code: 'E101_INVALID_INPUT' } });
@@ -117,17 +117,17 @@ describe("keyboard interaction safety", () => {
       expect(target.textContent).not.toContain('输入一个概念，先看看适合如何整理。');
       expect(target.textContent).not.toContain('识别后由你选择类型，再创建笔记');
       const actions = target.querySelector<HTMLElement>('.cr-note-actions')!;
-      expect(actions.querySelectorAll('button')).toHaveLength(3);
+      expect(actions.querySelectorAll('button')).toHaveLength(4);
       expect(verify).not.toHaveBeenCalled(); expect(cards).not.toHaveBeenCalled(); expect(define).not.toHaveBeenCalled(); expect(prepare).not.toHaveBeenCalled();
       (instance as { setActiveFile(file: unknown): void }).setActiveFile({ path: 'Second.md', basename: 'Second', extension: 'md' }); ui.flushSync();
       await Promise.resolve(); ui.flushSync();
       expect(verify).not.toHaveBeenCalled(); expect(cards).not.toHaveBeenCalled(); expect(prepare).not.toHaveBeenCalled();
       const buttons = actions.querySelectorAll<HTMLButtonElement>('button');
-      buttons[1].click();
-      await vi.waitFor(() => { ui.flushSync(); expect(buttons[1].disabled).toBe(false); });
-      expect(verify).toHaveBeenCalledExactlyOnceWith('Second.md');
       buttons[2].click();
       await vi.waitFor(() => { ui.flushSync(); expect(buttons[2].disabled).toBe(false); });
+      expect(verify).toHaveBeenCalledExactlyOnceWith('Second.md');
+      buttons[3].click();
+      await vi.waitFor(() => { ui.flushSync(); expect(buttons[3].disabled).toBe(false); });
       expect(cards).toHaveBeenCalledExactlyOnceWith('Second.md');
       buttons[0].click(); ui.flushSync();
       expect(prepare).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: 'Second.md' }));
@@ -195,9 +195,10 @@ describe("keyboard interaction safety", () => {
     } } });
     try {
       ui.flushSync(); await Promise.resolve(); ui.flushSync();
-      const [expand, verifyButton, cardsButton] = Array.from(target.querySelectorAll<HTMLButtonElement>('.cr-note-action'));
+      const [expand, revise, verifyButton, cardsButton] = Array.from(target.querySelectorAll<HTMLButtonElement>('.cr-note-action'));
       // 拓展只打开面板，不直接请求模型，保持可用。
       expect(expand.disabled).toBe(false);
+      expect(revise.disabled).toBe(!withService);
       expect(verifyButton.disabled).toBe(!withService);
       expect(cardsButton.disabled).toBe(true);
       expect(cardsButton.title).toBe(i18n.messages.workbench.product.noteActionsUnavailable);
@@ -434,7 +435,7 @@ describe("card generation entry", () => {
       application: { [action]: { start }, queue: { subscribe: () => () => undefined } },
       settingsApplication: { getSettings: () => ({}), subscribeSettings: () => () => undefined },
     } } });
-    const index = action === 'verify' ? 1 : 2;
+    const index = action === 'verify' ? 2 : 3;
     try {
       ui.flushSync(); await Promise.resolve(); ui.flushSync();
       target.querySelectorAll<HTMLButtonElement>('.cr-note-action')[index].click(); ui.flushSync();
@@ -467,7 +468,7 @@ describe("card generation entry", () => {
       settingsApplication: { getSettings: () => ({}), subscribeSettings: () => () => undefined },
     } } });
     ui.flushSync(); await Promise.resolve(); ui.flushSync();
-    target.querySelectorAll<HTMLButtonElement>('.cr-note-action')[action === 'verify' ? 1 : 2].click();
+    target.querySelectorAll<HTMLButtonElement>('.cr-note-action')[action === 'verify' ? 2 : 3].click();
     await ui.unmount(instance); target.remove();
     ui.noticeMessages.length = 0;
     release({ ok: true, value: 'late' }); await Promise.resolve(); ui.flushSync();

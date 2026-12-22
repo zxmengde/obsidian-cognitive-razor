@@ -4,6 +4,7 @@ import { getWriteStageDefinition, STAGE_CATALOG } from "./stage-catalog";
 const DEFINE_PROMPT_TEMPLATE_KEY = "base/operations/define";
 const MERGE_PROMPT_TEMPLATE_KEY = "base/operations/merge";
 export const VERIFY_FIX_PROMPT_TEMPLATE_KEY = "base/operations/verify-fix";
+export const REVISE_PROMPT_TEMPLATE_KEY = "base/operations/revise";
 
 export function getOperationPromptTemplateKey(taskType: TaskType): string | undefined {
   if (taskType === "cards") return "base/operations/cards";
@@ -19,6 +20,7 @@ export function getOperationPromptTemplateKeys(): string[] {
     DEFINE_PROMPT_TEMPLATE_KEY,
     MERGE_PROMPT_TEMPLATE_KEY,
     VERIFY_FIX_PROMPT_TEMPLATE_KEY,
+    REVISE_PROMPT_TEMPLATE_KEY,
     ...STAGE_CATALOG
       .filter((stage) => stage.role === "tag" || stage.role === "verify")
       .map((stage) => stage.promptTemplateKey),

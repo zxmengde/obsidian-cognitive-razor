@@ -198,4 +198,37 @@ describe("VerifyFixService", () => {
     expect(planRes.value.patches).toHaveLength(1);
     expect(planRes.value.patches[0].status).toBe("manual_only");
   });
+
+  it("generates and applies local revision patches from a freeform user instruction without touching verify report", async () => {
+    const f = await createService(NOTE_WITH_ISSUES, async () =>
+      ok({
+        content: JSON.stringify({
+          patches: [
+            {
+              issueIndex: 1,
+              action: "replace",
+              target: "不对易的可观测量不能同时具有任意精确的确定值。",
+              replacement: "不对易的可观测量一般不能同时具有任意精确的确定值（受罗伯逊不确定性关系约束）。",
+              reason: "按用户要求补充罗伯逊不确定性关系说明",
+            },
+          ],
+        }),
+        finishReason: "stop",
+      }),
+    );
+
+    const planRes = await f.service.generateRevisionPlan(f.file.path, "补充罗伯逊不确定性关系说明");
+    expect(planRes.ok).toBe(true);
+    if (!planRes.ok) return;
+    expect(planRes.value.mode).toBe("revise");
+    expect(planRes.value.issues).toEqual([]);
+    expect(planRes.value.patches[0].status).toBe("ready");
+
+    const applyRes = await f.service.applyFixPlan(planRes.value, [planRes.value.patches[0].id]);
+    expect(applyRes).toEqual({ ok: true, value: { appliedCount: 1, resolvedCount: 0 } });
+    expect(f.getContent()).toContain("受罗伯逊不确定性关系约束");
+    // 修订模式绝不误勾核查报告里的未处理条目
+    const report = readVerificationReport(f.getContent())!;
+    expect(report.issues[1].resolved).toBe(false);
+  });
 });

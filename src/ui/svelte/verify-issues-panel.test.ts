@@ -110,7 +110,7 @@ describe("Verify issues panel", () => {
     await ui.unmount(instance);
   });
 
-  it("opens VerifyFixModal, previews local diffs, and applies selected patches with report refresh", async () => {
+  it("opens the patch review, previews local diffs, and applies selected patches with report refresh", async () => {
     const f = fixture();
     const generateFix = vi.fn(async () => ({
       ok: true as const,

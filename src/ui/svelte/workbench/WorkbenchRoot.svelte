@@ -11,6 +11,7 @@
         createDuplicatesStore,
     } from '../../bridge/reactive.svelte';
     import CreateSection from './CreateSection.svelte';
+    import RedlinksPanel from './RedlinksPanel.svelte';
     import QueueSection from './QueueSection.svelte';
     import DuplicatesSection from './DuplicatesSection.svelte';
     import CurrentNoteSection from './CurrentNoteSection.svelte';
@@ -53,6 +54,7 @@
 <div class="cr-workbench-root">
     <section class="cr-section" aria-label={t.workbench.product.newConcept}>
         <CreateSection {onOpenSettings} />
+        <RedlinksPanel />
     </section>
     <section class="cr-section" aria-label={t.workbench.product.currentNote}>
         <CurrentNoteSection activeFile={activeFileStore.file} {onOpenSettings} />

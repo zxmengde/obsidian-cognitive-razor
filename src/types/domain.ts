@@ -67,7 +67,7 @@ export interface DefinePreview {
 }
 
 /** The origin of a concept that has passed an explicit confirmation gate. */
-export type ConfirmedConceptSource = "define" | "hierarchical-expand" | "abstract-expand";
+export type ConfirmedConceptSource = "define" | "hierarchical-expand" | "abstract-expand" | "redlink";
 
 /** The only concept input accepted by a durable Create workflow. */
 export interface ConfirmedConcept {

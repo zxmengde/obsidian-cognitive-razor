@@ -192,6 +192,27 @@ describe("verify-fix-patch", () => {
     expect(res.content).not.toMatch(/\n{3,}/);
   });
 
+  it("leaves blank lines outside the deleted seam untouched", () => {
+    const note = "甲\n\n\n\n```\na\n\n\n\nb\n```\n\n删我\n\n乙";
+    const issues = [{ line: -1, title: "删除", text: "删除", resolved: false }];
+    const anchored = validateAndAnchorPatches(note, issues, [
+      { issueIndex: 1, action: "replace", target: "删我", replacement: "", reason: "" },
+    ]);
+    expect(anchored[0]).toMatchObject({ status: "ready", action: "delete" });
+    expect(applyVerifiedPatches(note, note, anchored, [anchored[0].id], [])).toMatchObject({
+      ok: true, content: "甲\n\n\n\n```\na\n\n\n\nb\n```\n\n乙",
+    });
+  });
+
+  it("does not treat an unchanged replacement as a fix", () => {
+    const issues = readVerificationReport(SAMPLE_NOTE)!.issues;
+    const target = "国际单位制自2019年起以固定基本常数的数值来定义基本单位。";
+    const anchored = validateAndAnchorPatches(SAMPLE_NOTE, issues, [
+      { issueIndex: 1, action: "replace", target, replacement: target, reason: "无需修改" },
+    ]);
+    expect(anchored[0].status).toBe("manual_only");
+  });
+
   it("shifts report issue line numbers accurately when a patch adds or removes lines", () => {
     const report = readVerificationReport(SAMPLE_NOTE)!;
     const anchored = validateAndAnchorPatches(SAMPLE_NOTE, report.issues, [

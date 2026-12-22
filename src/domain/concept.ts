@@ -14,6 +14,7 @@ const SOURCE_VALUES: readonly ConfirmedConceptSource[] = [
   "define",
   "hierarchical-expand",
   "abstract-expand",
+  "redlink",
 ];
 
 function isCrType(value: unknown): value is CRType {

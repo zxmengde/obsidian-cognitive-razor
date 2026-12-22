@@ -184,7 +184,7 @@
             {#if onOpenSettings}
                 <button type="button" class="cr-create-help cr-create-help--action" onclick={onOpenSettings} aria-label={`${product.notConfigured} ${product.openSettings}`}>
                     <span class="cr-create-help__text">{product.notConfigured}</span>
-                    <span class="cr-create-help__cue">{product.openSettings} ›</span>
+                    <span class="cr-create-help__cue">{product.openSettings}</span>
                 </button>
             {:else}
                 <p class="cr-create-help" role="status">{product.notConfigured}</p>
@@ -219,5 +219,4 @@
     .cr-define-progress__elapsed { color: var(--cr-text-muted); font-size: var(--cr-font-xs); font-variant-numeric: tabular-nums; }
     .cr-result-heading { display: flex; align-items: baseline; gap: 12px; justify-content: space-between; margin-bottom: var(--cr-space-4); }
     .cr-result-heading h2 { min-width: 0; }
-    .cr-text-action { flex-shrink: 0; height: auto; padding: 0; border: 0; box-shadow: none; background: none; color: var(--cr-interactive-accent); font-size: var(--cr-font-xs); }
 </style>

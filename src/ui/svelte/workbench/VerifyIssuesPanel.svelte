@@ -9,8 +9,7 @@
     import type { MarkdownView, TFile, WorkspaceLeaf } from 'obsidian';
     import { getWorkbenchContext } from '../../bridge/context';
     import InlineAlert from '../../components/InlineAlert.svelte';
-    import VerifyFixModal from './VerifyFixModal.svelte';
-    import { taskSettingsSummary } from '../../settings-summaries';
+    import PatchReviewModal from './PatchReviewModal.svelte';
     import { showActionFeedback } from '../../feedback';
     import type { VerifyFixApplyResult } from '../../../core/verify-fix-service';
     import {
@@ -21,7 +20,7 @@
         type VerificationReportView,
     } from '../../../core/verification-issues';
 
-    let { activeFile }: { activeFile: TFile | null } = $props();
+    let { activeFile, fixUnavailable = false }: { activeFile: TFile | null; fixUnavailable?: boolean } = $props();
 
     const ctx = getWorkbenchContext();
     const t = ctx.i18n.messages.workbench.verifyIssues;
@@ -32,11 +31,6 @@
     let writing = $state(false);
     let notice = $state<string | null>(null);
     let fixOpen = $state(false);
-    let settings = $state(ctx.settingsApplication?.getSettings?.());
-    $effect(() => {
-        if (!ctx.settingsApplication?.subscribeSettings) return;
-        return ctx.settingsApplication.subscribeSettings((next) => { settings = next; });
-    });
 
     $effect(() => {
         const file = activeFile;
@@ -75,8 +69,6 @@
     const done = $derived(report?.issues.filter(issue => issue.resolved).length ?? 0);
     const total = $derived(report?.issues.length ?? 0);
     const unresolvedCount = $derived(total - done);
-    const canFix = $derived(Boolean(ctx.application?.verify?.generateFix));
-    const fixUnavailable = $derived(Boolean(settings?.providers && settings?.taskModels && taskSettingsSummary(settings, 'write').issue));
 
     async function handleFixApplied(result: VerifyFixApplyResult): Promise<void> {
         fixOpen = false;
@@ -157,7 +149,7 @@
             <h3>{t.title}</h3>
             {#if total > 0}<span>{ctx.i18n.format('workbench.verifyIssues.progress', { done: String(done), total: String(total) })}</span>{/if}
             {#if report.verifiedAt}<span>{ctx.i18n.format('workbench.verifyIssues.verifiedAt', { time: report.verifiedAt })}</span>{/if}
-            {#if canFix && unresolvedCount > 0}
+            {#if unresolvedCount > 0}
                 <button
                     type="button"
                     class="cr-btn-secondary cr-btn--sm cr-verify-fix-btn"
@@ -195,8 +187,9 @@
         {#if notice}<InlineAlert level="info" message={notice} detailsToggleLabels={ctx.i18n.messages.common.details} />{/if}
     </div>
     {#if fixOpen && activeFile}
-        <VerifyFixModal
-            filePath={activeFile.path}
+        <PatchReviewModal
+            title={t.fixModalTitle}
+            generate={(signal) => ctx.application.verify.generateFix(activeFile.path, signal)}
             onclose={() => { fixOpen = false; }}
             onapplied={(result) => void handleFixApplied(result)}
         />
@@ -217,8 +210,7 @@
     .cr-verify-issue:focus-visible { outline: 2px solid var(--cr-border-focus); outline-offset: 2px; border-radius: var(--cr-radius-sm); }
     .cr-verify-issue-title { overflow-wrap: anywhere; }
     .cr-verify-issue-detail { color: var(--cr-text-muted); font-size: var(--cr-font-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
-    .is-resolved .cr-verify-issue-title { color: var(--cr-text-faint); text-decoration: line-through; }
+    .is-resolved .cr-verify-issue-title { color: var(--cr-text-muted); text-decoration: line-through; }
     .is-selected .cr-verify-issue-title { color: var(--cr-text-accent); }
-    .cr-text-action { height: auto; padding: 0; border: 0; box-shadow: none; background: none; color: var(--cr-interactive-accent); font-size: var(--cr-font-xs); cursor: pointer; }
     .cr-verify-issues-hint { margin: 0; color: var(--cr-text-muted); font-size: var(--cr-font-xs); }
 </style>

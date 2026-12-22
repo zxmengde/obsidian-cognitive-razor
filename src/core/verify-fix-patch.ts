@@ -154,18 +154,21 @@ export function validateAndAnchorPatches(
     if (!issue) return;
     coveredIssueIndices.add(raw.issueIndex);
 
+    // 预览即写入：替换文本在这里定稿，应用时不再改动。空替换等同删除。
+    const replacement = raw.action === "delete" ? "" : repairLatexText(raw.replacement).text;
     const base: Omit<VerifyFixPatchItem, "status"> = {
       id: `patch-${raw.issueIndex}-${idx}`,
       issueIndex: raw.issueIndex,
       issueLine: issue.line,
       issueTitle: issue.title,
-      action: raw.action,
+      action: raw.action === "replace" && !replacement ? "delete" : raw.action,
       target: raw.target,
-      replacement: raw.action === "delete" ? "" : raw.replacement,
+      replacement,
       reason: raw.reason.trim(),
     };
 
-    if (raw.action === "manual_only") {
+    // 原样返回的补丁不改变正文，不能据此把问题标为已处理。
+    if (raw.action === "manual_only" || (raw.target && raw.target === replacement)) {
       results.push({ ...base, status: "manual_only" });
       return;
     }
@@ -211,12 +214,22 @@ export function validateAndAnchorPatches(
       action: "manual_only",
       target: "",
       replacement: "",
-      reason: "模型未对此项生成自动补丁，请结合报告手工处理。",
+      reason: "模型没有给出修改建议，请手工处理或重新生成。",
       status: "manual_only",
     });
   });
 
   return results;
+}
+
+/** 整段删除后，接缝处最多保留一个空行；只收缩后侧，不影响更靠前补丁的偏移，也不动正文其他空行。 */
+function trimLeadingBreaks(before: string, after: string): string {
+  const leading = /^(?:\r?\n)+/.exec(after)?.[0] ?? "";
+  const trailing = /(?:\r?\n){1,2}$/.exec(before)?.[0] ?? "";
+  const excess = countNewlines(leading) + countNewlines(trailing) - 2;
+  if (!trailing || excess <= 0) return after;
+  const kept = leading.match(/\r?\n/g)?.slice(excess).join("") ?? "";
+  return `${kept}${after.slice(leading.length)}`;
 }
 
 /**
@@ -256,15 +269,14 @@ export function applyVerifiedPatches(
   let nextBody = parts.editableBody;
 
   for (const patch of applicable) {
-    let replacement = patch.action === "delete" ? "" : repairLatexText(patch.replacement).text;
+    let replacement = patch.replacement;
     if (useCrlf && replacement.includes("\n") && !replacement.includes("\r\n")) {
       replacement = replacement.replace(/\n/g, "\r\n");
     }
-    nextBody = `${nextBody.slice(0, patch.startOffset)}${replacement}${nextBody.slice(patch.endOffset)}`;
+    const before = nextBody.slice(0, patch.startOffset);
+    const after = nextBody.slice(patch.endOffset);
+    nextBody = `${before}${replacement}${replacement ? after : trimLeadingBreaks(before, after)}`;
   }
-
-  // 删除片段后整理多余空行，避免留下三连空行。
-  nextBody = nextBody.replace(/(\r?\n){3,}/g, useCrlf ? "\r\n\r\n" : "\n\n");
 
   const lineDelta = countNewlines(nextBody) - countNewlines(parts.editableBody);
   let nextContent = `${parts.frontmatterPrefix}${nextBody}${parts.verifyReportSuffix}`;

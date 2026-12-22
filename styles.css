@@ -20,9 +20,6 @@
     --cr-space-4: var(--size-4-4, 16px);
     --cr-space-5: var(--size-4-5, 20px);
     --cr-space-6: var(--size-4-6, 24px);
-    --cr-space-8: var(--size-4-8, 32px);
-    --cr-space-10: var(--size-4-10, 40px);
-    --cr-space-12: var(--size-4-12, 48px);
 
     /* === 颜色系统（唯一颜色入口） === */
 
@@ -32,9 +29,7 @@
     --cr-bg-surface: var(--background-secondary);
     --cr-bg-hover: var(--background-modifier-hover);
     --cr-bg-active: var(--background-modifier-active-hover, var(--background-modifier-hover));
-    --cr-bg-accent-subtle: var(--interactive-accent-hover);
     --cr-bg-border-hover: var(--background-modifier-border-hover, var(--background-modifier-border));
-    --cr-bg-focus-ring: var(--background-modifier-border-focus);
     --cr-bg-cover: var(--background-modifier-cover);
 
     /* 文字 */
@@ -47,7 +42,6 @@
     --cr-text-on-accent: var(--text-on-accent);
     --cr-text-error: color-mix(in srgb, var(--text-error) 75%, var(--text-normal));
     --cr-text-warning: color-mix(in srgb, var(--color-orange) 55%, var(--text-normal));
-    --cr-text-success: var(--text-success);
 
     /* 边框 */
     --cr-border: var(--background-modifier-border);
@@ -64,38 +58,21 @@
     --cr-status-info: var(--color-blue);
 
     /* 半透明叠加色（color-mix） */
-    --cr-overlay-success-15: color-mix(in srgb, var(--cr-status-success) 15%, transparent);
     --cr-overlay-success-10: color-mix(in srgb, var(--cr-status-success) 10%, transparent);
-    --cr-overlay-error-15: color-mix(in srgb, var(--cr-status-error) 15%, transparent);
     --cr-overlay-error-10: color-mix(in srgb, var(--cr-status-error) 10%, transparent);
     --cr-overlay-info-15: color-mix(in srgb, var(--cr-status-info) 15%, transparent);
     --cr-overlay-warning-15: color-mix(in srgb, var(--cr-status-warning) 15%, transparent);
     --cr-overlay-warning-10: color-mix(in srgb, var(--cr-status-warning) 10%, var(--cr-bg-base));
     --cr-overlay-accent-15: color-mix(in srgb, var(--cr-interactive-accent) 15%, transparent);
-    --cr-overlay-accent-10: color-mix(in srgb, var(--cr-interactive-accent) 10%, transparent);
 
     /* === 圆角 === */
     --cr-radius-sm: var(--radius-s, 4px);
     --cr-radius-md: var(--radius-m, 8px);
-    --cr-radius-lg: var(--radius-l, 12px);
-    --cr-radius-pill: 999px;
 
     --cr-layer-modal: var(--layer-modal, 1000);
 
     /* === 阴影 === */
-    --cr-shadow-sm: var(--shadow-s);
     --cr-shadow-lg: var(--shadow-l);
-
-    /* === 功能色：任务状态 === */
-    --cr-task-pending: var(--cr-text-muted);
-    --cr-task-running: var(--cr-interactive-accent);
-    --cr-task-completed: var(--cr-status-success);
-    --cr-task-failed: var(--cr-status-error);
-
-    /* === 功能色：置信度分级 === */
-    --cr-confidence-high: var(--cr-status-success);
-    --cr-confidence-medium: var(--cr-status-warning);
-    --cr-confidence-low: var(--cr-text-muted);
 
     /* === 排版 === */
     --cr-font-base: var(--font-ui-medium, 14px);
@@ -125,12 +102,6 @@
 @keyframes cr-spin {
     from { transform: rotate(0deg); }
     to { transform: rotate(360deg); }
-}
-
-@keyframes pulse {
-    0% { opacity: 0.5; transform: scale(0.9); }
-    50% { opacity: 1; transform: scale(1.1); }
-    100% { opacity: 0.5; transform: scale(0.9); }
 }
 
 /* ========================================
@@ -427,6 +398,9 @@
 .cr-workbench-root .cr-section-header { display: flex; align-items: center; justify-content: space-between; gap: var(--cr-space-3); min-height: 24px; margin-bottom: var(--cr-space-3); }
 .cr-workbench-root .cr-section-title { margin: 0; padding: 0; color: var(--cr-text-normal); font-size: var(--cr-font-sm); font-weight: 600; line-height: var(--cr-line-height-compact); }
 .cr-workbench-root .cr-section-hint { margin: 0; color: var(--cr-text-muted); font-size: var(--cr-font-xs); line-height: var(--cr-line-height-body); overflow-wrap: anywhere; }
+/* 句内文字按钮：宿主按钮默认有固定高度、底色与阴影，这里还原成链接外观。 */
+.cr-workbench-root .cr-text-action { flex-shrink: 0; height: auto; padding: 0; border: 0; box-shadow: none; background: none; color: var(--cr-text-accent); font-size: var(--cr-font-xs); cursor: pointer; }
+.cr-workbench-root .cr-text-action:hover { text-decoration: underline; }
 .cr-workbench-root .cr-section-icon { flex-shrink: 0; color: var(--cr-text-muted); }
 .cr-workbench-root .cr-section-icon:focus-visible { outline: 2px solid var(--cr-border-focus); outline-offset: 1px; }
 

@@ -35,6 +35,7 @@ import type { VectorIndexConfig } from "../core/vector-config";
 import { VerifyOrchestrator } from "../core/verify-orchestrator";
 import { VerifyFixService } from "../core/verify-fix-service";
 import { ResponsePipeline } from "../core/response-pipeline";
+import { buildWriteVaultContext } from "../core/vault-context-builder";
 import { WorkflowCoordinator } from "../core/workflow-coordinator";
 import { WorkbenchApplication } from "./workbench-application";
 import { InMemoryExternalCallLedger } from "../core/external-call-ledger";
@@ -338,6 +339,11 @@ export class PluginRuntime {
       logger: this.logger,
       schemaRegistry,
       settingsStore: this.settingsStore,
+      buildVaultContext: (concept) => buildWriteVaultContext(concept, {
+        app: this.app,
+        getDirectoryScheme: () => this.settingsStore.getSettings().directoryScheme,
+        listCachedFiles: () => this.cruidCache.listFiles(),
+      }),
     });
     this.semanticIndexRebuilder = new SemanticIndexRebuilder({
       app: this.app,
@@ -392,6 +398,8 @@ export class PluginRuntime {
     // a provider call racing the recovery pass.
     this.taskQueue.setTaskRunner(this.taskRunner);
     this.workbenchApplication = new WorkbenchApplication({
+      app: this.app,
+      getDirectoryScheme: () => this.settingsStore.getSettings().directoryScheme,
       generateCards: (path) => this.cardGeneration.start(path),
       taskQueue: this.taskQueue,
       createOrchestrator: this.createOrchestrator,

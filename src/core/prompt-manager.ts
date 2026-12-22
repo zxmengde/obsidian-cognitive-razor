@@ -12,7 +12,7 @@ import type {
   CRType,
 } from "../types";
 import type { FileStorage } from "../data/file-storage";
-import { getOperationPromptTemplateKey, getOperationPromptTemplateKeys, getWritePromptTemplateKey, VERIFY_FIX_PROMPT_TEMPLATE_KEY } from "./prompt-catalog";
+import { getOperationPromptTemplateKey, getOperationPromptTemplateKeys, getWritePromptTemplateKey, REVISE_PROMPT_TEMPLATE_KEY, VERIFY_FIX_PROMPT_TEMPLATE_KEY } from "./prompt-catalog";
 import { getWriteStageDefinition } from "./stage-catalog";
 import { BASE_COMPONENT_MAP, injectPromptBaseComponents, renderPromptTemplate } from "./prompt-template";
 export { splitPromptIntoMessages } from "./prompt-message-builder";
@@ -31,7 +31,6 @@ const REQUIRED_BLOCKS = [
 
 const TASK_BLOCK_TAG = "task_instruction";
 
-/** 将模板中的系统指令与用户输入拆成统一的聊天消息。 */
 /**
  * 将运行时上下文插入最终任务之前，使长上下文之后仍有明确的任务锚点。
  */
@@ -39,7 +38,8 @@ export function insertContextBeforeTask(prompt: string, context: string): string
   const normalizedContext = context.trim();
   if (!normalizedContext) return prompt;
 
-  const taskPosition = prompt.indexOf(`<${TASK_BLOCK_TAG}>`);
+  // 从末尾锚定真实的任务指令块，避免正文内文本干扰。
+  const taskPosition = prompt.lastIndexOf(`<${TASK_BLOCK_TAG}>`);
   if (taskPosition < 0) {
     throw new CognitiveRazorError(
       "E101_INVALID_INPUT",
@@ -209,7 +209,7 @@ export class PromptManager {
         }
       }
 
-          const prompt = this.renderTemplate(template.content, slots, [], `build:${taskType}`);
+      const prompt = this.renderTemplate(template.content, slots, [], `build:${taskType}`);
 
       this.logger.debug("PromptManager", "Prompt 构建成功", {
         taskType,
@@ -229,17 +229,31 @@ export class PromptManager {
 
   /** 构建核查局部修复补丁 prompt（复用 write 模型，独立于 TaskType 槽位）。 */
   buildVerifyFix(slots: { CTX_BODY: string; CTX_ISSUES: string }): string {
+    return this.buildCustomOperation(VERIFY_FIX_PROMPT_TEMPLATE_KEY, slots, ["CTX_BODY", "CTX_ISSUES"], "verify-fix");
+  }
+
+  /** 构建按指令局部修订补丁 prompt（复用 write 模型，独立于 TaskType 槽位）。 */
+  buildRevise(slots: { CTX_BODY: string; CTX_INSTRUCTION: string }): string {
+    return this.buildCustomOperation(REVISE_PROMPT_TEMPLATE_KEY, slots, ["CTX_BODY", "CTX_INSTRUCTION"], "revise");
+  }
+
+  private buildCustomOperation(
+    templateId: string,
+    slots: Record<string, string>,
+    requiredSlots: string[],
+    label: string,
+  ): string {
     try {
-      const template = this.loadTemplate(VERIFY_FIX_PROMPT_TEMPLATE_KEY);
-      const slotValidation = validateSlots(["CTX_BODY", "CTX_ISSUES"], [], Object.keys(slots));
+      const template = this.loadTemplate(templateId);
+      const slotValidation = validateSlots(requiredSlots, [], Object.keys(slots));
       if (!slotValidation.valid) {
-        throw new CognitiveRazorError("E102_MISSING_FIELD", "核查修复模板槽位不完整", slotValidation);
+        throw new CognitiveRazorError("E102_MISSING_FIELD", `${label} 模板槽位不完整`, slotValidation);
       }
-      return this.renderTemplate(template.content, slots, [], "build:verify-fix");
+      return this.renderTemplate(template.content, slots, [], `build:${label}`);
     } catch (error) {
       if (error instanceof CognitiveRazorError) throw error;
-      this.logger.error("PromptManager", "构建 verify-fix prompt 失败", error as Error);
-      throw new CognitiveRazorError("E500_INTERNAL_ERROR", "构建 verify-fix prompt 失败", error);
+      this.logger.error("PromptManager", `构建 ${label} prompt 失败`, error as Error);
+      throw new CognitiveRazorError("E500_INTERNAL_ERROR", `构建 ${label} prompt 失败`, error);
     }
   }
 

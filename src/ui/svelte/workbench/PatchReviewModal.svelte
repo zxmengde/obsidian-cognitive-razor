@@ -1,26 +1,30 @@
 <!--
-  VerifyFixModal.svelte — 核查问题精准补丁审阅与一键应用弹窗
+  PatchReviewModal.svelte — 局部修改的审阅与应用弹窗
 
-  展示模型针对未解决核查问题生成的局部 Diff 补丁：
-  - 默认勾选全部可安全应用的补丁（ready），用户可按条取消勾选
-  - 无法唯一匹配、重叠或主观取舍项清晰标出原因，不强改
-  - 确认后由 VerifyFixService 做全文快照冲突校验并原子写回，自动勾选 [x]
+  核查修复与局部修订共用；补丁从哪里来由调用方的 generate 决定。
+  - 可安全应用的修改默认勾选，可逐条取消
+  - 无法唯一定位、重叠或需要取舍的项目说明原因，不强改
+  - 写回前由服务核对全文快照，冲突时提示重新生成
 -->
 <script lang="ts">
     import { onDestroy, onMount } from 'svelte';
     import { getWorkbenchContext } from '../../bridge/context';
+    import type { Result } from '../../../types';
     import type { VerifyFixApplyResult, VerifyFixPlan } from '../../../core/verify-fix-service';
+    import type { VerifyFixPatchItem } from '../../../core/verify-fix-patch';
     import ModalShell from '../../components/ModalShell.svelte';
     import Button from '../../components/Button.svelte';
     import InlineAlert from '../../components/InlineAlert.svelte';
     import { toSafeErrorFeedback, type UiFeedback } from '../../error-feedback';
 
     let {
-        filePath,
+        title,
+        generate,
         onclose,
         onapplied,
     }: {
-        filePath: string;
+        title: string;
+        generate: (signal: AbortSignal) => Promise<Result<VerifyFixPlan>>;
         onclose: () => void;
         onapplied: (result: VerifyFixApplyResult) => void;
     } = $props();
@@ -29,7 +33,7 @@
     const t = ctx.i18n.messages;
     const vi = t.workbench.verifyIssues;
     const detailsToggleLabels = { expand: t.common.details.expand, collapse: t.common.details.collapse };
-    const titleId = `cr-verify-fix-title-${Math.random().toString(36).slice(2, 8)}`;
+    const titleId = $props.id();
 
     let plan = $state<VerifyFixPlan | null>(null);
     let selected = $state<Record<string, boolean>>({});
@@ -56,7 +60,7 @@
 
     function abortGeneration(): void {
         if (controller && !controller.signal.aborted) {
-            controller.abort('verify-fix cancelled');
+            controller.abort('patch review cancelled');
         }
         controller = null;
         stopTimer();
@@ -72,10 +76,10 @@
         startedAt = Date.now();
         now = startedAt;
         controller = new AbortController();
-        ticker = window.setInterval(() => { now = Date.now(); }, 500);
+        ticker = window.setInterval(() => { now = Date.now(); }, 1000);
 
         try {
-            const res = await ctx.application.verify.generateFix(filePath, controller.signal);
+            const res = await generate(controller.signal);
             if (disposed) return;
             if (res.ok) {
                 plan = res.value;
@@ -106,7 +110,10 @@
             if (res.ok) {
                 onapplied(res.value);
             } else {
-                feedback = toSafeErrorFeedback(res.error, vi.fixApplyFailed);
+                // 通用的冲突文案讲的是任务队列，这里真正的原因是正文已变。
+                feedback = res.error.code === 'E320_TASK_CONFLICT'
+                    ? { level: 'warning', message: vi.fixConflict }
+                    : toSafeErrorFeedback(res.error, vi.fixApplyFailed);
             }
         } catch (error) {
             if (!disposed) feedback = toSafeErrorFeedback(error, vi.fixApplyFailed);
@@ -119,6 +126,11 @@
         if (applying) return;
         abortGeneration();
         onclose();
+    }
+
+    /** 核查按问题列出；修订只有一条指令，逐条重复它没有意义，改用该处修改的说明。 */
+    function headingOf(patch: VerifyFixPatchItem): string {
+        return plan?.mode === 'revise' ? patch.reason || patch.issueTitle : `${patch.issueIndex}. ${patch.issueTitle}`;
     }
 
     function togglePatch(id: string, checked: boolean): void {
@@ -135,9 +147,9 @@
     });
 </script>
 
-<ModalShell {titleId} wide hostLevel dismissible={!applying} oncancel={handleCancel}>
+<ModalShell {titleId} wide hostLevel dismissible={!applying} oncancel={handleCancel} onsubmit={() => void handleApply()}>
     <div class="cr-vfix-head">
-        <h2 id={titleId} class="cr-vfix-title">{vi.fixModalTitle}</h2>
+        <h2 id={titleId} class="cr-vfix-title">{title}</h2>
         {#if plan}
             <p class="cr-vfix-summary">
                 {ctx.i18n.format('workbench.verifyIssues.fixSummary', {
@@ -152,9 +164,11 @@
     </div>
 
     {#if generating}
-        <div class="cr-vfix-loading" role="status" aria-live="polite">
+        <!-- 计时每秒变化，不放进播报区，避免读屏反复打断。 -->
+        <div class="cr-vfix-loading">
             <span class="cr-loading-spinner" aria-hidden="true"></span>
-            <span>{ctx.i18n.format('workbench.verifyIssues.fixGenerating', { seconds: String(elapsedSeconds) })}</span>
+            <span role="status">{vi.fixGenerating}</span>
+            <span class="cr-vfix-elapsed" aria-hidden="true">{ctx.i18n.format('workbench.createConcept.elapsed', { seconds: elapsedSeconds })}</span>
         </div>
     {:else if feedback}
         <InlineAlert level={feedback.level} message={feedback.message} details={feedback.details} {detailsToggleLabels} />
@@ -173,11 +187,11 @@
                             type="checkbox"
                             checked={isReady && Boolean(selected[patch.id])}
                             disabled={!isReady || applying}
-                            aria-label={patch.issueTitle}
+                            aria-label={headingOf(patch)}
                             onchange={(event) => togglePatch(patch.id, event.currentTarget.checked)}
                         />
                         <div class="cr-vfix-item-meta">
-                            <span class="cr-vfix-item-title">#{patch.issueIndex} {patch.issueTitle}</span>
+                            <span class="cr-vfix-item-title">{headingOf(patch)}</span>
                             <span class="cr-vfix-badge" class:is-ready={isReady}>
                                 {#if isReady && patch.lineNumber}
                                     {ctx.i18n.format('workbench.verifyIssues.fixLine', { line: String(patch.lineNumber) })}
@@ -187,18 +201,18 @@
                             </span>
                         </div>
                     </div>
-                    {#if patch.reason}
+                    {#if patch.reason && plan.mode !== 'revise'}
                         <p class="cr-vfix-reason">{patch.reason}</p>
                     {/if}
                     {#if patch.target || patch.replacement}
                         <div class="cr-vfix-diff">
                             {#if patch.target}
-                                <div class="cr-vfix-diff-del"><span class="cr-vfix-sign">-</span><span>{patch.target}</span></div>
+                                <del class="cr-vfix-diff-del"><span class="cr-vfix-sign" aria-hidden="true">−</span><span>{patch.target}</span></del>
                             {/if}
                             {#if patch.action === 'delete'}
                                 <div class="cr-vfix-diff-note">{vi.fixDeleteLabel}</div>
                             {:else if patch.replacement}
-                                <div class="cr-vfix-diff-add"><span class="cr-vfix-sign">+</span><span>{patch.replacement}</span></div>
+                                <ins class="cr-vfix-diff-add"><span class="cr-vfix-sign" aria-hidden="true">+</span><span>{patch.replacement}</span></ins>
                             {/if}
                         </div>
                     {/if}
@@ -234,10 +248,11 @@
     .cr-vfix-title { margin: 0; font-size: var(--cr-font-base); font-weight: 600; color: var(--cr-text-normal); }
     .cr-vfix-summary { margin: 0; font-size: var(--cr-font-xs); color: var(--cr-text-muted); }
     .cr-vfix-loading { display: flex; align-items: center; gap: var(--cr-space-2); padding: var(--cr-space-4) 0; color: var(--cr-text-muted); font-size: var(--cr-font-sm); }
+    .cr-vfix-elapsed { margin-left: auto; font-size: var(--cr-font-xs); font-variant-numeric: tabular-nums; }
     .cr-vfix-empty { margin: 0 0 var(--cr-space-3); font-size: var(--cr-font-sm); color: var(--cr-text-muted); }
     .cr-vfix-list { list-style: none; margin: var(--cr-space-3) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--cr-space-3); }
     .cr-vfix-item { border: 1px solid var(--cr-border); border-radius: var(--cr-radius-sm); padding: var(--cr-space-3); display: flex; flex-direction: column; gap: var(--cr-space-2); background: var(--cr-bg-secondary); }
-    .cr-vfix-item.is-disabled { opacity: 0.72; }
+    .cr-vfix-item.is-disabled .cr-vfix-item-title { color: var(--cr-text-muted); }
     .cr-vfix-item-head { display: flex; align-items: flex-start; gap: var(--cr-space-2); }
     .cr-vfix-item-head input { margin-top: 3px; flex-shrink: 0; }
     .cr-vfix-item-meta { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--cr-space-2); flex: 1; min-width: 0; }
@@ -246,8 +261,8 @@
     .cr-vfix-badge.is-ready { color: var(--cr-text-normal); }
     .cr-vfix-reason { margin: 0; font-size: var(--cr-font-xs); color: var(--cr-text-muted); }
     .cr-vfix-diff { display: flex; flex-direction: column; gap: var(--cr-space-1); font-size: var(--cr-font-xs); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
-    .cr-vfix-diff-del { display: flex; gap: var(--cr-space-1h); padding: var(--cr-space-1h) var(--cr-space-2); border-radius: var(--cr-radius-sm); background: var(--cr-overlay-error-10); color: var(--cr-text-normal); text-decoration: line-through; }
-    .cr-vfix-diff-add { display: flex; gap: var(--cr-space-1h); padding: var(--cr-space-1h) var(--cr-space-2); border-radius: var(--cr-radius-sm); background: var(--cr-overlay-success-10); color: var(--cr-text-normal); }
+    .cr-vfix-diff-del { display: flex; gap: var(--cr-space-1h); padding: var(--cr-space-1h) var(--cr-space-2); border-radius: var(--cr-radius-sm); background: var(--cr-overlay-error-10); color: var(--cr-text-normal); text-decoration: none; }
+    .cr-vfix-diff-add { display: flex; gap: var(--cr-space-1h); padding: var(--cr-space-1h) var(--cr-space-2); border-radius: var(--cr-radius-sm); background: var(--cr-overlay-success-10); color: var(--cr-text-normal); text-decoration: none; }
     .cr-vfix-diff-note { font-size: var(--cr-font-xs); color: var(--cr-text-muted); padding: var(--cr-space-half) var(--cr-space-2); }
     .cr-vfix-sign { font-weight: 700; flex-shrink: 0; user-select: none; }
     .cr-vfix-footer { display: flex; justify-content: flex-end; align-items: center; gap: var(--cr-space-2); }

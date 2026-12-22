@@ -9,6 +9,7 @@
         footer,
         dismissible = true,
         oncancel,
+        onsubmit = undefined,
         children,
     }: {
         titleId: string;
@@ -17,6 +18,8 @@
         footer?: Snippet;
         dismissible?: boolean;
         oncancel: () => void;
+        /** Ctrl/Cmd + Enter 触发主操作；是否可执行由调用方判断。 */
+        onsubmit?: (() => void) | undefined;
         children?: Snippet;
     } = $props();
 
@@ -69,6 +72,11 @@
             case 'Escape':
                 event.preventDefault();
                 requestCancel();
+                break;
+            case 'Enter':
+                if (!onsubmit || !(event.ctrlKey || event.metaKey)) return;
+                event.preventDefault();
+                onsubmit();
                 break;
             case 'Tab':
                 trapTabFocus(event);

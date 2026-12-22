@@ -1,5 +1,5 @@
-import type { TFile } from "obsidian";
-import type { Result, TaskRecord, QueueStatus, QueueEventListener, DuplicatePair, ConfirmedConcept, DefinePreview, DuplicateMergeDraft, DuplicateMergeImpact, DuplicateMergePreview, DuplicateMergeOperation, LinkRepairPlan } from "../types";
+import type { App, TFile } from "obsidian";
+import type { Result, TaskRecord, QueueStatus, QueueEventListener, DuplicatePair, ConfirmedConcept, DefinePreview, DuplicateMergeDraft, DuplicateMergeImpact, DuplicateMergePreview, DuplicateMergeOperation, LinkRepairPlan, DirectoryScheme } from "../types";
 import type { TaskQueue } from "../core/task-queue";
 import type { CreateOrchestrator } from "../core/create-orchestrator";
 import type { VerifyOrchestrator } from "../core/verify-orchestrator";
@@ -13,6 +13,7 @@ import type {
   HierarchicalCandidate,
   HierarchicalPlan,
 } from "../core/expand-orchestrator";
+import { createRedlinkNotes, scanRedlinks, type RedlinkCandidate, type RedlinkCreateResult } from "../core/redlink-scanner";
 import type { DuplicateManager } from "../core/duplicate-manager";
 import type { WorkflowCoordinator } from "../core/workflow-coordinator";
 import type { DuplicateMergeService } from "../core/duplicate-merge-service";
@@ -41,9 +42,16 @@ export interface CreateApplication {
   confirm(concept: ConfirmedConcept, targetPathOverride?: string): Promise<Result<string>>;
 }
 
+export interface RedlinkApplication {
+  /** 只读内存中的链接缓存，可在链接变化后随时重扫。 */
+  scan(): RedlinkCandidate[];
+  create(candidates: readonly RedlinkCandidate[]): Promise<Result<RedlinkCreateResult>>;
+}
+
 export interface VerifyApplication {
   start(filePath: string): Promise<Result<string>>;
   generateFix(filePath: string, signal?: AbortSignal): Promise<Result<VerifyFixPlan>>;
+  generateRevision(filePath: string, instruction: string, signal?: AbortSignal): Promise<Result<VerifyFixPlan>>;
   applyFix(plan: VerifyFixPlan, selectedPatchIds: string[]): Promise<Result<VerifyFixApplyResult>>;
 }
 
@@ -84,6 +92,8 @@ export interface SemanticIndexApplication {
 }
 
 interface WorkbenchApplicationDeps {
+  app: App;
+  getDirectoryScheme: () => DirectoryScheme;
   taskQueue: TaskQueue;
   createOrchestrator: CreateOrchestrator;
   verifyOrchestrator: VerifyOrchestrator;
@@ -106,6 +116,7 @@ interface WorkbenchApplicationDeps {
 export class WorkbenchApplication {
   readonly queue: QueueApplication;
   readonly create: CreateApplication;
+  readonly redlinks: RedlinkApplication;
   readonly verify: VerifyApplication;
   readonly cards: CardsApplication;
   readonly expand: ExpandApplication;
@@ -136,10 +147,24 @@ export class WorkbenchApplication {
       ),
     };
 
+    this.redlinks = {
+      scan: () => scanRedlinks({
+        unresolvedLinks: this.deps.app.metadataCache.unresolvedLinks,
+        directoryScheme: this.deps.getDirectoryScheme(),
+        fileExists: (path) => this.deps.app.vault.getAbstractFileByPath(path) !== null,
+      }),
+      create: (candidates) => createRedlinkNotes(
+        candidates,
+        this.deps.getDirectoryScheme(),
+        (concept, options) => this.deps.createOrchestrator.confirmCreate(concept, options),
+      ),
+    };
+
     this.cards = { start: (path) => this.deps.generateCards(path) };
     this.verify = {
       start: (filePath) => this.deps.verifyOrchestrator.startVerifyPipeline(filePath),
       generateFix: (filePath, signal) => this.deps.verifyFixService.generateFixPlan(filePath, signal),
+      generateRevision: (filePath, instruction, signal) => this.deps.verifyFixService.generateRevisionPlan(filePath, instruction, signal),
       applyFix: (plan, selectedPatchIds) => this.deps.verifyFixService.applyFixPlan(plan, selectedPatchIds),
     };
 
