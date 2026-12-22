@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { err, ok } from "../types";
 import type { ChatRequest, ConversationContinuation, ILogger, TaskExecutionContext, TaskModelSnapshot, TaskRecord } from "../types";
 import type { FileStorage } from "../data/file-storage";
+import { ANTHROPIC_MESSAGES_ADAPTER } from "./anthropic-messages-adapter";
 import { GEMINI_GENERATIVE_LANGUAGE_ADAPTER } from "./gemini-generative-language-adapter";
 import { OPENAI_RESPONSES_ADAPTER } from "./openai-responses-adapter";
 import { Validator } from "../data/validator";
@@ -203,15 +204,16 @@ describe("Gemini write contents prefix", () => {
 });
 
 describe("default implicit write cache requests", () => {
-  for (const apiFormat of ["gemini-generative-language", "openai-responses"] as const) {
+  for (const apiFormat of ["gemini-generative-language", "openai-responses", "anthropic-messages"] as const) {
     it.each(["domain", "issue", "theory", "entity", "mechanism"] as const)(`${apiFormat} preserves the complete %s input prefix and format across stages`, async type => {
       const registry = new SchemaRegistry();
       const logger: ILogger = { debug() {}, info() {}, warn() {}, error() {} };
       const manager = new PromptManager({ read: async path => ok(await readFile(path, "utf8")) } as FileStorage, logger);
+      const isAnthropic = apiFormat === "anthropic-messages";
       const snapshot: TaskModelSnapshot = {
-        providerId: "synthetic", model: apiFormat === "openai-responses" ? "gpt-6.1-sol" : "gemini-4-argon",
+        providerId: "synthetic", model: apiFormat === "openai-responses" ? "gpt-6.1-sol" : isAnthropic ? "claude-opus-5-6" : "gemini-4-argon",
         providerSnapshot: { apiFormat, apiKey: "synthetic", enabled: true, embeddingApiFormat: "disabled", defaultChatModel: "", defaultEmbedModel: "" },
-        capabilities: { temperature: false, topP: false, reasoning: true, nativeWebSearch: true, promptCaching: false, responseContinuation: false },
+        capabilities: { temperature: false, topP: false, reasoning: true, nativeWebSearch: true, promptCaching: isAnthropic, responseContinuation: false },
       };
       const sample = (schema: unknown): unknown => {
         const value = schema as { type?: string; anyOf?: unknown[]; enum?: unknown[]; properties?: Record<string, unknown> };
@@ -228,7 +230,9 @@ describe("default implicit write cache requests", () => {
         providerManager: { chat: async (request: ChatRequest) => {
           bodies.push(apiFormat === "openai-responses"
             ? OPENAI_RESPONSES_ADAPTER.buildRequestBody(request, request.webSearch)
-            : GEMINI_GENERATIVE_LANGUAGE_ADAPTER.buildRequestPlan(request, request.webSearch).body);
+            : isAnthropic
+              ? ANTHROPIC_MESSAGES_ADAPTER.buildRequestPlan(request, request.webSearch).body
+              : GEMINI_GENERATIVE_LANGUAGE_ADAPTER.buildRequestPlan(request, request.webSearch).body);
           const stage = getWriteStageDefinitions(type).find(stage => stage.id === request.requestLabel)!;
           const fields = sample(buildPhaseJsonSchema(registry.getSchema(type), stage.fields)) as Record<string, unknown>;
           return ok({ content: JSON.stringify({ result: { stage: stage.id, ...fields } }), finishReason: "stop" });
@@ -245,15 +249,20 @@ describe("default implicit write cache requests", () => {
         accumulated = result.value.accumulated as Record<string, unknown>;
         expect(Object.keys(result.value.phaseResult as object).sort()).toEqual([...stage.fields].sort());
         conversation = { providerId: snapshot.providerId, model: snapshot.model, apiFormat, endpoint: modelEndpoint(snapshot), promptVersion: PROMPT_VERSION,
-          promptCachingEnabled: false, responseContinuationEnabled: false, systemPrompt: result.value.systemPrompt as string | undefined,
+          promptCachingEnabled: isAnthropic, responseContinuationEnabled: false, systemPrompt: result.value.systemPrompt as string | undefined,
           history: [...conversation?.history ?? [], { role: "user", content: result.value.promptUser as string }, { role: "assistant", content: result.value.responseContent as string }] };
       }
-      const key = apiFormat === "openai-responses" ? "input" : "contents";
+      const key = apiFormat === "openai-responses" ? "input" : isAnthropic ? "messages" : "contents";
       for (let index = 0; index < bodies.length; index++) {
         const body = bodies[index];
         expect(body.prompt_cache_options).toBeUndefined();
         expect(body.cachedContent).toBeUndefined();
         expect(JSON.stringify(body)).not.toContain("prompt_cache_breakpoint");
+        if (isAnthropic) {
+          expect(body.system).toEqual([
+            { type: "text", text: expect.any(String), cache_control: { type: "ephemeral", ttl: "5m" } },
+          ]);
+        }
         const { [key]: input, ...fixed } = body;
         const { [key]: _firstInput, ...firstFixed } = bodies[0];
         expect(Array.isArray(_firstInput)).toBe(true);

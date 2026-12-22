@@ -76,6 +76,7 @@ const profiles: Profile[] = [
   { format: "openai-responses", streaming: true, continuation: true },
   { format: "openai-responses", streaming: true, renderer: true, search: true, cache: "explicit" },
   { format: "gemini-generative-language" }, { format: "gemini-generative-language", streaming: true, search: true },
+  { format: "anthropic-messages", streaming: true, search: true, cache: "implicit" },
 ];
 
 describe.sequential("prompt exports match actual production transport", () => {

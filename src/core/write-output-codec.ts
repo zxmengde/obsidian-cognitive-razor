@@ -3,11 +3,13 @@ import type { CRType, Result, TaskModelSnapshot } from "../types";
 import { getWriteStageDefinitions } from "./stage-catalog";
 import { buildPhaseJsonSchema } from "./schema-registry";
 
-/** 写作阶段共用 Schema，避免格式变化破坏缓存；Gemini 的隐式缓存由服务端默认启用。 */
+/** 写作阶段共用 Schema，避免格式变化破坏前缀或服务端结构化缓存；Gemini 隐式缓存由服务端默认启用，Anthropic 在开启提示词缓存时同步复用。 */
 export function usesStableWriteEnvelope(model: TaskModelSnapshot): boolean {
   return (model.providerSnapshot?.apiFormat === "gemini-generative-language" && model.model === "gemini-4-argon")
     || (model.providerSnapshot?.apiFormat === "openai-responses"
-    && /^gpt-6(?![0-9])/.test(model.model));
+    && /^gpt-6(?![0-9])/.test(model.model))
+    || (model.providerSnapshot?.apiFormat === "anthropic-messages"
+    && model.capabilities?.promptCaching === true);
 }
 
 /** One format per knowledge type preserves the same rendering across stages.

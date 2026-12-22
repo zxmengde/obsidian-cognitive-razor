@@ -113,13 +113,13 @@ describe("Anthropic Messages adapter", () => {
       {
         type: "text",
         text: expect.stringContaining("<web_search_policy>"),
-        cache_control: { type: "ephemeral" },
+        cache_control: { type: "ephemeral", ttl: "5m" },
       },
     ]);
     expect(plan.body.messages).toEqual([
       {
         role: "user",
-        content: [{ type: "text", text: "Hello", cache_control: { type: "ephemeral" } }],
+        content: [{ type: "text", text: "Hello", cache_control: { type: "ephemeral", ttl: "5m" } }],
       },
     ]);
   });
@@ -153,6 +153,36 @@ describe("Anthropic Messages adapter", () => {
     expect(Array.isArray(messages[2].content)).toBe(true);
     expect(Array.isArray(messages[4].content)).toBe(true);
     expect(Array.isArray(messages[6].content)).toBe(true);
+
+    const noSystemPlan = ANTHROPIC_MESSAGES_ADAPTER.buildRequestPlan(makeRequest({
+      capabilities: {
+        temperature: false,
+        topP: false,
+        reasoning: false,
+        nativeWebSearch: false,
+        promptCaching: true,
+        responseContinuation: false,
+      },
+      messages: [
+        { role: "user", content: "u1" },
+        { role: "assistant", content: "a1" },
+        { role: "user", content: "u2" },
+        { role: "assistant", content: "a2" },
+        { role: "user", content: "u3" },
+        { role: "assistant", content: "a3" },
+        { role: "user", content: "u4" },
+        { role: "assistant", content: "a4" },
+        { role: "user", content: "u5" },
+      ],
+    }));
+    expect(noSystemPlan.body.system).toBeUndefined();
+    const noSysMsgs = noSystemPlan.body.messages as Array<{ role: string; content: unknown }>;
+    expect(noSysMsgs[0].content).toBe("u1");
+    for (const idx of [2, 4, 6, 8]) {
+      expect(noSysMsgs[idx].content).toEqual([
+        { type: "text", text: `u${idx / 2 + 1}`, cache_control: { type: "ephemeral", ttl: "5m" } },
+      ]);
+    }
   });
 
   it("validates Anthropic parameter constraints without silent fallback", () => {

@@ -50,6 +50,9 @@ describe("stable Write output contract", () => {
     const gemini = { ...model, model: "gemini-4-argon", providerSnapshot: { ...model.providerSnapshot!, apiFormat: "gemini-generative-language" as const }, capabilities: { ...model.capabilities!, promptCaching: false } };
     expect(usesStableWriteEnvelope(gemini)).toBe(true);
     expect(usesStableWriteEnvelope({ ...gemini, model: "gateway/gemini-4-argon" })).toBe(false);
+    const anthropic = { ...model, model: "claude-opus-5-6", providerSnapshot: { ...model.providerSnapshot!, apiFormat: "anthropic-messages" as const }, capabilities: { ...model.capabilities!, promptCaching: true } };
+    expect(usesStableWriteEnvelope(anthropic)).toBe(true);
+    expect(usesStableWriteEnvelope({ ...anthropic, capabilities: { ...anthropic.capabilities, promptCaching: false } })).toBe(false);
   });
 
   it.each(["not JSON", "{}", '{"result":[]}', '{"result":{"stage":"unknown"}}', '{"result":{"stage":null}}', '{"unrelated":{"stage":"core"}}'])("rejects unproven envelope shape %s", raw => {

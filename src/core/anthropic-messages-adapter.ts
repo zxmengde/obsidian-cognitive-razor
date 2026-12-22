@@ -12,6 +12,8 @@ import type {
 export const ANTHROPIC_API_VERSION = "2023-06-01";
 export const DEFAULT_ANTHROPIC_MAX_TOKENS = 8192;
 const DEFAULT_ANTHROPIC_THINKING_MAX_TOKENS = 16384;
+// 显式指定 5m TTL：同工作流各阶段间隔均在 5 分钟内，避免部分网关把缺省 ephemeral 断点升成 1h 高倍写入计费。
+const ANTHROPIC_CACHE_CONTROL = { type: "ephemeral", ttl: "5m" } as const;
 
 export interface AnthropicRequestPlan {
   body: Record<string, unknown>;
@@ -74,7 +76,7 @@ function buildRequestPlan(
     }
     return {
       role: turn.role,
-      content: [{ type: "text", text: turn.content, cache_control: { type: "ephemeral" } }],
+      content: [{ type: "text", text: turn.content, cache_control: ANTHROPIC_CACHE_CONTROL }],
     };
   });
 
@@ -106,7 +108,7 @@ function buildRequestPlan(
 
   if (systemText) {
     body.system = caching
-      ? [{ type: "text", text: systemText, cache_control: { type: "ephemeral" } }]
+      ? [{ type: "text", text: systemText, cache_control: ANTHROPIC_CACHE_CONTROL }]
       : systemText;
   }
 
