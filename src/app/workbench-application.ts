@@ -3,6 +3,7 @@ import type { Result, TaskRecord, QueueStatus, QueueEventListener, DuplicatePair
 import type { TaskQueue } from "../core/task-queue";
 import type { CreateOrchestrator } from "../core/create-orchestrator";
 import type { VerifyOrchestrator } from "../core/verify-orchestrator";
+import type { VerifyFixApplyResult, VerifyFixPlan, VerifyFixService } from "../core/verify-fix-service";
 import type {
   AbstractCandidate,
   AbstractExpandPreview,
@@ -42,6 +43,12 @@ export interface CreateApplication {
 
 export interface VerifyApplication {
   start(filePath: string): Promise<Result<string>>;
+  generateFix(filePath: string, signal?: AbortSignal): Promise<Result<VerifyFixPlan>>;
+  applyFix(plan: VerifyFixPlan, selectedPatchIds: string[]): Promise<Result<VerifyFixApplyResult>>;
+}
+
+export interface CardsApplication {
+  start(filePath: string): Promise<Result<string>>;
 }
 
 export interface ExpandApplication {
@@ -80,6 +87,7 @@ interface WorkbenchApplicationDeps {
   taskQueue: TaskQueue;
   createOrchestrator: CreateOrchestrator;
   verifyOrchestrator: VerifyOrchestrator;
+  verifyFixService: VerifyFixService;
   expandOrchestrator: ExpandOrchestrator;
   duplicateManager: DuplicateManager;
   getConceptName: (cruid: string) => string | null;
@@ -99,7 +107,7 @@ export class WorkbenchApplication {
   readonly queue: QueueApplication;
   readonly create: CreateApplication;
   readonly verify: VerifyApplication;
-  readonly cards: VerifyApplication;
+  readonly cards: CardsApplication;
   readonly expand: ExpandApplication;
   readonly duplicates: DuplicateApplication;
   readonly workflow: WorkflowApplication;
@@ -131,6 +139,8 @@ export class WorkbenchApplication {
     this.cards = { start: (path) => this.deps.generateCards(path) };
     this.verify = {
       start: (filePath) => this.deps.verifyOrchestrator.startVerifyPipeline(filePath),
+      generateFix: (filePath, signal) => this.deps.verifyFixService.generateFixPlan(filePath, signal),
+      applyFix: (plan, selectedPatchIds) => this.deps.verifyFixService.applyFixPlan(plan, selectedPatchIds),
     };
 
     this.expand = {

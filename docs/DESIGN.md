@@ -27,7 +27,7 @@ Define 请求不经过 TaskQueue。确认后按类型目录和标准名称生成
 
 核查由 VerifyOrchestrator 捕获现有笔记并创建工作流；卡片由 CardGenerationService 独立入队。内容提交约束见[核查](REQUIREMENTS.md#核查)与[记忆卡片](REQUIREMENTS.md#记忆卡片)。
 
-`verification-issues.ts` 从标记块解析核查报告（展开与折叠两种呈现），按顶层列表项切分问题，并用引号内原文、再用被提及的标题在报告外定位正文行。`VerifyIssuesPanel` 只读当前文件，修改事件 300 ms 合并一次读取；勾选经 `Vault.process` 重新解析当前内容后写回，行号或标题不符即放弃。
+`verification-issues.ts` 从标记块解析核查报告（展开与折叠两种呈现），按顶层列表项切分问题，并用引号内原文、再用被提及的标题在报告外定位正文行。`VerifyIssuesPanel` 只读当前文件，修改事件 300 ms 合并一次读取；勾选经 `Vault.process` 重新解析当前内容后写回，行号或标题不符即放弃。存在未处理问题时，可通过 `VerifyFixModal` 调用 `VerifyFixService`（复用 `write` 模型、关闭联网与续传，`prompts/base/operations/verify-fix.md`）生成局部替换/删除补丁，由 `verify-fix-patch.ts` 仅在正文区间做精确唯一锚定与重叠检测；用户确认勾选后经 `Vault.process` 校验全文快照倒序写回，自动按行号偏移在报告中标记 `[x]` 并按需刷新该篇语义索引。
 
 Define 使用独立的 `AbortController`，等待期间按秒显示已用时间。取消时先中止请求再复位状态，回调据此丢弃迟到结果，输入框清空；取消不写任何持久记录。工作台入口的设置跳转通过 `settings-intent.ts` 传递，设置页收到后滚动到服务组并聚焦第一个连接测试按钮（没有服务时聚焦添加按钮）。
 

@@ -12,7 +12,7 @@ import type {
   CRType,
 } from "../types";
 import type { FileStorage } from "../data/file-storage";
-import { getOperationPromptTemplateKey, getOperationPromptTemplateKeys, getWritePromptTemplateKey } from "./prompt-catalog";
+import { getOperationPromptTemplateKey, getOperationPromptTemplateKeys, getWritePromptTemplateKey, VERIFY_FIX_PROMPT_TEMPLATE_KEY } from "./prompt-catalog";
 import { getWriteStageDefinition } from "./stage-catalog";
 import { BASE_COMPONENT_MAP, injectPromptBaseComponents, renderPromptTemplate } from "./prompt-template";
 export { splitPromptIntoMessages } from "./prompt-message-builder";
@@ -224,6 +224,22 @@ export class PromptManager {
       }
       this.logger.error("PromptManager", "构建 prompt 失败", error as Error, { taskType });
       throw new CognitiveRazorError("E500_INTERNAL_ERROR", "构建 prompt 失败", error);
+    }
+  }
+
+  /** 构建核查局部修复补丁 prompt（复用 write 模型，独立于 TaskType 槽位）。 */
+  buildVerifyFix(slots: { CTX_BODY: string; CTX_ISSUES: string }): string {
+    try {
+      const template = this.loadTemplate(VERIFY_FIX_PROMPT_TEMPLATE_KEY);
+      const slotValidation = validateSlots(["CTX_BODY", "CTX_ISSUES"], [], Object.keys(slots));
+      if (!slotValidation.valid) {
+        throw new CognitiveRazorError("E102_MISSING_FIELD", "核查修复模板槽位不完整", slotValidation);
+      }
+      return this.renderTemplate(template.content, slots, [], "build:verify-fix");
+    } catch (error) {
+      if (error instanceof CognitiveRazorError) throw error;
+      this.logger.error("PromptManager", "构建 verify-fix prompt 失败", error as Error);
+      throw new CognitiveRazorError("E500_INTERNAL_ERROR", "构建 verify-fix prompt 失败", error);
     }
   }
 

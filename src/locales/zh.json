@@ -265,7 +265,28 @@
       "notLocated": "正文中没有找到这条问题引用的原文，已转到报告中的这一条。",
       "conflict": "报告已被修改，请重试。",
       "allResolved": "已全部处理。修改完正文后，用上方“核查”重新核查，旧报告会被替换。",
-      "writeFailed": "无法更新报告，请稍后重试。"
+      "writeFailed": "无法更新报告，请稍后重试。",
+      "fixButton": "生成修复补丁",
+      "fixUnavailable": "请先在设置中配置撰写任务模型后再生成修复补丁。",
+      "fixModalTitle": "核查问题局部修复",
+      "fixGenerating": "正在用撰写模型生成精准修复补丁（已用 {seconds} 秒）...",
+      "fixSummary": "共 {total} 项：{ready} 项可自动应用，{manual} 项需手工处理（模型：{model}，耗时 {seconds} 秒）",
+      "fixNoReady": "本次没有可直接自动应用的补丁，请结合以下说明手工修改。",
+      "fixLine": "正文第 {line} 行",
+      "fixDeleteLabel": "删除片段",
+      "fixApply": "应用已选修复（{count}）",
+      "fixApplying": "正在应用修复...",
+      "fixRegenerate": "重新生成",
+      "fixApplied": "已应用 {applied} 处修复，并自动标记 {resolved} 条问题为已处理。",
+      "fixFailed": "生成修复补丁失败，请稍后重试。",
+      "fixApplyFailed": "应用修复失败，请稍后重试。",
+      "fixStatus": {
+        "ready": "可应用",
+        "manual_only": "需手工处理",
+        "not_found": "未匹配原文",
+        "ambiguous": "匹配多处",
+        "overlap": "区间重叠"
+      }
     }
   },
   "expand": {

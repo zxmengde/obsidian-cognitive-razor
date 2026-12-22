@@ -9,6 +9,10 @@
     import type { MarkdownView, TFile, WorkspaceLeaf } from 'obsidian';
     import { getWorkbenchContext } from '../../bridge/context';
     import InlineAlert from '../../components/InlineAlert.svelte';
+    import VerifyFixModal from './VerifyFixModal.svelte';
+    import { taskSettingsSummary } from '../../settings-summaries';
+    import { showActionFeedback } from '../../feedback';
+    import type { VerifyFixApplyResult } from '../../../core/verify-fix-service';
     import {
         locateIssue,
         readVerificationReport,
@@ -27,6 +31,12 @@
     let selectedLine = $state<number | null>(null);
     let writing = $state(false);
     let notice = $state<string | null>(null);
+    let fixOpen = $state(false);
+    let settings = $state(ctx.settingsApplication?.getSettings?.());
+    $effect(() => {
+        if (!ctx.settingsApplication?.subscribeSettings) return;
+        return ctx.settingsApplication.subscribeSettings((next) => { settings = next; });
+    });
 
     $effect(() => {
         const file = activeFile;
@@ -35,6 +45,7 @@
         report = null;
         selectedLine = null;
         notice = null;
+        fixOpen = false;
         const refresh = async () => {
             if (!file || file.extension !== 'md') return;
             // 非 CR 笔记跳过全文读取；metadataCache 未就绪（null/undefined）时保守读取。
@@ -63,6 +74,31 @@
 
     const done = $derived(report?.issues.filter(issue => issue.resolved).length ?? 0);
     const total = $derived(report?.issues.length ?? 0);
+    const unresolvedCount = $derived(total - done);
+    const canFix = $derived(Boolean(ctx.application?.verify?.generateFix));
+    const fixUnavailable = $derived(Boolean(settings?.providers && settings?.taskModels && taskSettingsSummary(settings, 'write').issue));
+
+    async function handleFixApplied(result: VerifyFixApplyResult): Promise<void> {
+        fixOpen = false;
+        const file = activeFile;
+        if (file) {
+            try {
+                const text = await ctx.app.vault.cachedRead(file);
+                content = text;
+                report = readVerificationReport(text);
+            } catch { /* modify watcher will also refresh */ }
+        }
+        showActionFeedback(
+            {
+                level: 'success',
+                message: ctx.i18n.format('workbench.verifyIssues.fixApplied', {
+                    applied: String(result.appliedCount),
+                    resolved: String(result.resolvedCount),
+                }),
+            },
+            file?.path,
+        );
+    }
 
     function findLeaf(file: TFile): WorkspaceLeaf {
         const open = ctx.app.workspace.getLeavesOfType('markdown')
@@ -121,6 +157,17 @@
             <h3>{t.title}</h3>
             {#if total > 0}<span>{ctx.i18n.format('workbench.verifyIssues.progress', { done: String(done), total: String(total) })}</span>{/if}
             {#if report.verifiedAt}<span>{ctx.i18n.format('workbench.verifyIssues.verifiedAt', { time: report.verifiedAt })}</span>{/if}
+            {#if canFix && unresolvedCount > 0}
+                <button
+                    type="button"
+                    class="cr-btn-secondary cr-btn--sm cr-verify-fix-btn"
+                    disabled={fixUnavailable || writing}
+                    title={fixUnavailable ? t.fixUnavailable : undefined}
+                    onclick={() => { fixOpen = true; }}
+                >
+                    {t.fixButton}
+                </button>
+            {/if}
         </div>
         {#if total > 0}
             <ul class="cr-verify-issue-list">
@@ -147,13 +194,21 @@
         {/if}
         {#if notice}<InlineAlert level="info" message={notice} detailsToggleLabels={ctx.i18n.messages.common.details} />{/if}
     </div>
+    {#if fixOpen && activeFile}
+        <VerifyFixModal
+            filePath={activeFile.path}
+            onclose={() => { fixOpen = false; }}
+            onapplied={(result) => void handleFixApplied(result)}
+        />
+    {/if}
 {/if}
 
 <style>
     .cr-verify-issues { margin-top: var(--cr-space-4); display: flex; flex-direction: column; gap: var(--cr-space-2); }
-    .cr-verify-issues-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--cr-space-1) var(--cr-space-3); }
+    .cr-verify-issues-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cr-space-1) var(--cr-space-3); }
     .cr-verify-issues-head h3 { margin: 0; font-size: var(--cr-font-sm); font-weight: 500; color: var(--cr-text-normal); }
     .cr-verify-issues-head span { color: var(--cr-text-muted); font-size: var(--cr-font-xs); }
+    .cr-verify-fix-btn { margin-left: auto; }
     .cr-verify-issue-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
     .cr-verify-issue-list li { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: start; gap: var(--cr-space-2); padding: var(--cr-space-1) 0; }
     .cr-verify-issue-list input { margin: 3px 0 0; }

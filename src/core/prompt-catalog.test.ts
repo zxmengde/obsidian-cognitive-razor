@@ -15,6 +15,7 @@ describe("PromptCatalog", () => {
       "base/operations/cards",
       "base/operations/define",
       "base/operations/merge",
+      "base/operations/verify-fix",
       "base/operations/tag",
       "base/operations/verify",
     ]);

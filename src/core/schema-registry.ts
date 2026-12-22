@@ -597,6 +597,31 @@ const TAG_TASK_SCHEMA: JSONSchema = {
   }
 };
 
+const VERIFY_FIX_TASK_SCHEMA: JSONSchema = {
+  $schema: "http://json-schema.org/draft-07/schema#",
+  type: "object",
+  required: ["patches"],
+  additionalProperties: false,
+  properties: {
+    patches: {
+      type: "array",
+      description: "按核查问题生成的局部修复补丁列表。",
+      items: {
+        type: "object",
+        required: ["issueIndex", "action", "target", "replacement", "reason"],
+        additionalProperties: false,
+        properties: {
+          issueIndex: { type: "integer", minimum: 1, description: "对应未解决核查问题的1起编号。" },
+          action: { type: "string", enum: ["replace", "delete", "manual_only"], description: "修复动作类型。" },
+          target: { type: "string", minLength: 0, description: "正文中逐字完全一致且唯一出现的连续原文片段；manual_only时留空。" },
+          replacement: { type: "string", minLength: 0, description: "最小修正后的替换文本；delete或manual_only时留空。" },
+          reason: { type: "string", description: "简短说明修改内容或需手工处理的理由。" },
+        },
+      },
+    },
+  },
+};
+
 // SchemaRegistry 实现
 
 export class SchemaRegistry {
@@ -626,6 +651,10 @@ export class SchemaRegistry {
 
   getTagSchema(): JSONSchema {
     return TAG_TASK_SCHEMA;
+  }
+
+  getVerifyFixSchema(): JSONSchema {
+    return VERIFY_FIX_TASK_SCHEMA;
   }
 
   getFieldDescriptions(type: CRType): FieldDescription[] {

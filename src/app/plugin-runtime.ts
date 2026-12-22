@@ -33,6 +33,8 @@ import {
 } from "../core/vector-config";
 import type { VectorIndexConfig } from "../core/vector-config";
 import { VerifyOrchestrator } from "../core/verify-orchestrator";
+import { VerifyFixService } from "../core/verify-fix-service";
+import { ResponsePipeline } from "../core/response-pipeline";
 import { WorkflowCoordinator } from "../core/workflow-coordinator";
 import { WorkbenchApplication } from "./workbench-application";
 import { InMemoryExternalCallLedger } from "../core/external-call-ledger";
@@ -64,6 +66,7 @@ export class PluginRuntime {
   taskQueue!: TaskQueue;
   createOrchestrator!: CreateOrchestrator;
   verifyOrchestrator!: VerifyOrchestrator;
+  verifyFixService!: VerifyFixService;
   expandOrchestrator!: ExpandOrchestrator;
   private workbenchApplication?: WorkbenchApplication;
   private duplicateMergeService!: DuplicateMergeService;
@@ -360,6 +363,20 @@ export class PluginRuntime {
       promptManager: this.promptManager,
       workflowCoordinator: this.workflowCoordinator,
     });
+    this.verifyFixService = new VerifyFixService({
+      app: this.app,
+      settingsStore: this.settingsStore,
+      promptManager: this.promptManager,
+      providerManager: this.providerManager,
+      responsePipeline: new ResponsePipeline(this.validator),
+      schemaRegistry,
+      logger: this.logger,
+      onAfterBodyModified: (filePath) => {
+        if (this.settingsStore.getSettings().enableSemanticIndexing) {
+          void this.rebuildSemanticNote(filePath);
+        }
+      },
+    });
     this.expandOrchestrator = new ExpandOrchestrator({
       settingsStore: this.settingsStore,
       logger: this.logger,
@@ -379,6 +396,7 @@ export class PluginRuntime {
       taskQueue: this.taskQueue,
       createOrchestrator: this.createOrchestrator,
       verifyOrchestrator: this.verifyOrchestrator,
+      verifyFixService: this.verifyFixService,
       expandOrchestrator: this.expandOrchestrator,
       duplicateManager: this.duplicateManager,
       getConceptName: (cruid) => this.getConceptName(cruid),

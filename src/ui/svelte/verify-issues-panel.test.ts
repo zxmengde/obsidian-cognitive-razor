@@ -109,4 +109,82 @@ describe("Verify issues panel", () => {
     expect(target.querySelector(".cr-verify-issues")).toBeNull();
     await ui.unmount(instance);
   });
+
+  it("opens VerifyFixModal, previews local diffs, and applies selected patches with report refresh", async () => {
+    const f = fixture();
+    const generateFix = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        filePath: f.file.path,
+        snapshot: f.read(),
+        issues: [],
+        patches: [
+          {
+            id: "patch-1-0",
+            issueIndex: 1,
+            issueLine: 15,
+            issueTitle: "“所有金属都导电”过于绝对。",
+            action: "replace" as const,
+            target: "所有金属都导电。",
+            replacement: "多数金属导电。",
+            reason: "修正绝对化表述",
+            status: "ready" as const,
+            startOffset: 0,
+            endOffset: 8,
+            lineNumber: 7,
+          },
+          {
+            id: "patch-2-1",
+            issueIndex: 2,
+            issueLine: 17,
+            issueTitle: "「特性」一节缺少来源。",
+            action: "manual_only" as const,
+            target: "",
+            replacement: "",
+            reason: "需人工核验并补充来源",
+            status: "manual_only" as const,
+          },
+        ],
+        providerId: "writer",
+        model: "claude-opus-5-6",
+        elapsedMs: 1200,
+      },
+    }));
+    const applyFix = vi.fn(async () => {
+      f.edit(f.read().replace("所有金属都导电。", "多数金属导电。").replace("1. “所有金属都导电”过于绝对。", "1. [x] “所有金属都导电”过于绝对。"));
+      return { ok: true as const, value: { appliedCount: 1, resolvedCount: 1 } };
+    });
+    const context = {
+      ...f.context,
+      application: { verify: { start: vi.fn(), generateFix, applyFix } },
+    };
+    const target = document.createElement("div");
+    document.body.appendChild(target);
+    const instance = ui.mount(ui.PanelHost, { target, props: { context, activeFile: f.file } });
+    await settle();
+
+    const fixBtn = target.querySelector<HTMLButtonElement>(".cr-verify-fix-btn");
+    expect(fixBtn).not.toBeNull();
+    fixBtn!.click();
+    await settle();
+
+    expect(generateFix).toHaveBeenCalledTimes(1);
+    const dialog = document.body.querySelector(".cr-modal-dialog");
+    expect(dialog).not.toBeNull();
+    expect(dialog!.textContent).toContain("所有金属都导电。");
+    expect(dialog!.textContent).toContain("多数金属导电。");
+    expect(dialog!.textContent).toContain("需手工处理");
+
+    const applyBtn = dialog!.querySelector<HTMLButtonElement>(".cr-btn-primary");
+    expect(applyBtn).not.toBeNull();
+    applyBtn!.click();
+    await settle();
+
+    expect(applyFix).toHaveBeenCalledWith(expect.objectContaining({ filePath: f.file.path }), ["patch-1-0"]);
+    expect(document.body.querySelector(".cr-modal-dialog")).toBeNull();
+    expect(target.textContent).toContain("1/2 已处理");
+
+    await ui.unmount(instance);
+    target.remove();
+  });
 });

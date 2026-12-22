@@ -4,7 +4,7 @@
 
 三配置均使用 medium 思考等级，写作、核查与卡片启用原生搜索，不设置输出长度（Anthropic 配置启用提示词缓存断点）。服务地址为 example.test，密钥为空；这些配置只用于检查请求，不能代表日常库设置。生产提示词仅包含规则。Index/embedding 没有提示词，不列入本文。
 
-提示词设计与缓存边界见 [PROMPTS.md](docs/PROMPTS.md)。源码摘要：`f278dfe2a44109b7be77a37a07943881f2054bc3163e7aaed4fdc4408276fc4e`。构建主程序 SHA256：`8a335190ce87955b930c66a93ecca25b02b489928ef95b707246f6123bef5564`；不代表 Obsidian 已载入该构建。
+提示词设计与缓存边界见 [PROMPTS.md](docs/PROMPTS.md)。源码摘要：`1a9daf5bd6769e41176e2375e88901dbd99fc29568f0fc33d9382c0d5d0f2396`。构建主程序 SHA256：`1999b1cb89a2b2cae17c4acff11a5cd85a51496d37f27d90a7e86d9c73ab6f4f`；不代表 Obsidian 已载入该构建。
 
 ## GPT-6.1 Sol / Responses
 
