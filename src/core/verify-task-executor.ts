@@ -9,6 +9,7 @@ import type {
 import type { ModelGateway } from "./model-gateway";
 import { insertContextBeforeTask, type PromptManager } from "./prompt-manager";
 import { repairLatexText } from "./latex-repair";
+import { cleanModelText } from "./prompt-hygiene";
 import { buildVerifyMetaContext } from "./verify-metadata";
 import { stripVerifyReport } from "./semantic-index-text";
 import { ResponsePipeline } from "./response-pipeline";
@@ -97,7 +98,8 @@ export class VerifyTaskExecutor {
     }
     const withCitations = insertPositionedCitationLinks(chatResult.value.content, chatResult.value.citations).trim();
     return ok({
-      reportText: repairLatexText(withCitations).text,
+      // 引用按原始回答的字符位置插入，标签清理必须在其后。
+      reportText: repairLatexText(cleanModelText(withCitations)).text,
       responseId: chatResult.value.responseId,
       promptUser: [...activeRequest.messages].reverse().find((message) => message.role === "user")?.content,
       systemPrompt: activeRequest.messages.find((message) => message.role === "system")?.content,

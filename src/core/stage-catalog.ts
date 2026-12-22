@@ -17,7 +17,6 @@ export interface StageDefinition {
   readonly conceptTypes: readonly CRType[];
   readonly fields: readonly string[];
   readonly labelKey: string;
-  readonly shortLabelKey: string;
   /** Path relative to the prompts directory, without the .md suffix. */
   readonly promptTemplateKey: string;
   /** Stable key for the output validation contract. */
@@ -42,7 +41,6 @@ function writeStage(
     conceptTypes: Object.freeze([type]),
     fields,
     labelKey,
-    shortLabelKey: `${labelKey}Short`,
     promptTemplateKey: `phases/${type}/${stageId}`,
     outputSchemaKey: `${type}:${stageId}`,
     commitPolicy: "content",
@@ -62,7 +60,6 @@ export const STAGE_CATALOG: readonly StageDefinition[] = [
     conceptTypes: ALL_TYPES,
     fields: [],
     labelKey: "workbench.stages.tag",
-    shortLabelKey: "workbench.stages.tagShort",
     promptTemplateKey: "base/operations/tag",
     outputSchemaKey: "tag",
     commitPolicy: "frontmatter",
@@ -89,7 +86,6 @@ export const STAGE_CATALOG: readonly StageDefinition[] = [
     conceptTypes: ALL_TYPES,
     fields: [],
     labelKey: "workbench.stages.verify",
-    shortLabelKey: "workbench.stages.verifyShort",
     promptTemplateKey: "base/operations/verify",
     outputSchemaKey: "verify",
     commitPolicy: "report",

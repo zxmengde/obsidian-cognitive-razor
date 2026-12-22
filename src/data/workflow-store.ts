@@ -133,6 +133,11 @@ export class WorkflowStore {
   }
 
   get(workflowId: string): WorkflowArtifact | undefined { const artifact = this.artifacts.get(workflowId); return artifact ? clone(artifact) : undefined; }
+  /** 批量候选会逐条查询占用；直接读内存记录，不克隆全部正文快照。 */
+  hasActivePath(filePath: string): boolean {
+    const normalized = filePath.toLocaleLowerCase();
+    return [...this.artifacts.values()].some((artifact) => artifact.state === "active" && artifact.filePath.toLocaleLowerCase() === normalized);
+  }
   list(): WorkflowArtifact[] { return [...this.artifacts.values()].map(clone).sort((a, b) => a.createdAt - b.createdAt); }
 
   async create(artifact: WorkflowArtifact): Promise<Result<void>> {
@@ -189,5 +194,3 @@ export class WorkflowStore {
     return this.fileStorage.atomicWrite(this.pathFor(snapshot.workflowId), JSON.stringify(snapshot, null, 2));
   }
 }
-
-export const WORKFLOW_ARTIFACT_VERSION = WORKFLOW_VERSION;

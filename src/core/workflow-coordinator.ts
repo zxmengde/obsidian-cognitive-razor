@@ -147,7 +147,7 @@ export class WorkflowCoordinator {
     target: { targetPath: string; targetName: string },
   ): Promise<Result<string>> {
     if (this.disposed) return err("E310_INVALID_STATE", "工作流服务已停止");
-    if (this.deps.taskQueue.isPathActive(target.targetPath) || this.hasActiveArtifact(target.targetPath)) {
+    if (this.deps.taskQueue.isPathActive(target.targetPath) || this.deps.workflowStore.hasActivePath(target.targetPath)) {
       return err("E320_TASK_CONFLICT", "该笔记已在队列中，请先处理现有任务");
     }
 
@@ -219,7 +219,7 @@ export class WorkflowCoordinator {
 
   private async startVerifyReserved(filePath: string): Promise<Result<string>> {
     if (this.disposed) return err("E310_INVALID_STATE", "工作流服务已停止");
-    if (this.deps.taskQueue.isPathActive(filePath) || this.hasActiveArtifact(filePath)) {
+    if (this.deps.taskQueue.isPathActive(filePath) || this.deps.workflowStore.hasActivePath(filePath)) {
       return err("E320_TASK_CONFLICT", "该笔记已在队列中，请先处理现有任务");
     }
     const file = this.deps.noteRepository.getFileByPath(filePath);
@@ -304,7 +304,7 @@ export class WorkflowCoordinator {
   }
 
   isPathActive(filePath: string): boolean {
-    return this.deps.taskQueue.isPathActive(filePath) || this.hasActiveArtifact(filePath);
+    return this.deps.taskQueue.isPathActive(filePath) || this.deps.workflowStore.hasActivePath(filePath);
   }
 
   async dispose(): Promise<void> {
@@ -720,13 +720,8 @@ export class WorkflowCoordinator {
     }
     const targetPath = override?.trim() ? (override.endsWith(".md") ? override : `${override}.md`) : generateFilePath(standardName, settings.directoryScheme, concept.type);
     const targetName = (targetPath.split("/").pop() ?? standardName).replace(/\.md$/i, "") || standardName;
-    if (this.deps.noteRepository.getFileByPath(targetPath) || this.hasActiveArtifact(targetPath)) return err("E320_TASK_CONFLICT", `已存在或正在创建同路径笔记：${targetPath}`);
+    if (this.deps.noteRepository.getFileByPath(targetPath) || this.deps.workflowStore.hasActivePath(targetPath)) return err("E320_TASK_CONFLICT", `已存在或正在创建同路径笔记：${targetPath}`);
     return ok({ targetPath, targetName });
-  }
-
-  private hasActiveArtifact(filePath: string): boolean {
-    const normalized = filePath.toLocaleLowerCase();
-    return this.deps.workflowStore.list().some((artifact) => artifact.filePath.toLocaleLowerCase() === normalized && artifact.state === "active");
   }
 }
 

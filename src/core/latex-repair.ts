@@ -3,6 +3,8 @@
  * 避免 JSON 转义遗漏或 \(...\)/\[...\] 导致笔记公式无法渲染。
  */
 
+import { mapJsonStrings } from "../utils/json-strings";
+
 // 匹配 fenced code block（``` 或 ~~~）或 inline code span（`...`）
 const CODE_SEGMENT_RE = /(^|\n)([ \t]*)(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n\2\3[ \t]*(?=\n|$)|(`+)([^\n`]|(?<!`)\n(?!`))*?\4/g;
 
@@ -142,38 +144,12 @@ const SKIP_JSON_KEYS = new Set(["stage", "url", "cruid", "type", "status", "sour
  */
 export function repairLatexInJsonValue<T>(value: T): { value: T; repairedCount: number } {
   let repairedCount = 0;
-
-  const visit = (node: unknown, key?: string): unknown => {
-    if (typeof node === "string") {
-      if (key && SKIP_JSON_KEYS.has(key)) return node;
-      const result = repairLatexText(node);
-      if (result.repaired) repairedCount += 1;
-      return result.text;
-    }
-    if (Array.isArray(node)) {
-      let changed = false;
-      const mapped = node.map((item) => {
-        const next = visit(item);
-        if (next !== item) changed = true;
-        return next;
-      });
-      return changed ? mapped : node;
-    }
-    if (node !== null && typeof node === "object") {
-      let changed = false;
-      const entries = Object.entries(node as Record<string, unknown>);
-      const nextObj: Record<string, unknown> = {};
-      for (const [entryKey, entryValue] of entries) {
-        const nextValue = visit(entryValue, entryKey);
-        if (nextValue !== entryValue) changed = true;
-        nextObj[entryKey] = nextValue;
-      }
-      return changed ? nextObj : node;
-    }
-    return node;
-  };
-
-  const repaired = visit(value) as T;
+  const repaired = mapJsonStrings(value, (text, key) => {
+    if (key && SKIP_JSON_KEYS.has(key)) return text;
+    const result = repairLatexText(text);
+    if (result.repaired) repairedCount += 1;
+    return result.text;
+  });
   return { value: repaired, repairedCount };
 }
 

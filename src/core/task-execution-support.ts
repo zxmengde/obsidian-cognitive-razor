@@ -15,6 +15,7 @@ import type {
 import { buildJsonSchemaResponseFormat, buildWebSearchPolicy } from "./provider-request-builders";
 import { buildStrictJsonSchema } from "./schema-registry";
 import { splitPromptIntoMessages } from "./prompt-message-builder";
+import { escapePromptSlotValue } from "./prompt-hygiene";
 import { normalizeExternalHttpUrl } from "./url-utils";
 
 // 提示词身份用于区分缓存和可续接的对话。
@@ -87,9 +88,14 @@ export function buildSourcePackage(citations?: UrlCitation[]): SourcePackage | u
   return items.length > 0 ? { items } : undefined;
 }
 
+/** 来源标题取自外部网页，压成单行并转义保留标签后才能放进数据块。 */
 export function formatSourcePackage(sources?: SourcePackage): string {
   if (!sources?.items.length) return "";
-  return `<source_package>\n${sources.items.map((item, index) => `${index + 1}. ${item.title ? `${item.title} — ` : ""}${item.url}`).join("\n")}\n</source_package>`;
+  const lines = sources.items.map((item, index) => {
+    const title = item.title?.replace(/\s+/g, " ");
+    return escapePromptSlotValue(`${index + 1}. ${title ? `${title} — ` : ""}${item.url}`);
+  });
+  return `<source_package>\n${lines.join("\n")}\n</source_package>`;
 }
 
 export function buildTaskMetaContext(payload: QueueTaskPayload): string {

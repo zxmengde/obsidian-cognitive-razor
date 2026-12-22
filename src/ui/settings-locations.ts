@@ -1,8 +1,6 @@
 import { CR_TYPES } from '../types';
 import type { CRType, DirectoryScheme, PluginSettings } from '../types';
 
-export const DEFAULT_KNOWLEDGE_ROOT = 'C-知识库';
-export const DEFAULT_CARDS_DESTINATION = 'D-习题库';
 export const DEFAULT_TYPE_SUBDIRECTORIES: DirectoryScheme = {
     domain: '1-领域', issue: '2-议题', theory: '3-理论', entity: '4-实体', mechanism: '5-机制',
 };

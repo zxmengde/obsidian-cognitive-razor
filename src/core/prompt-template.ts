@@ -1,3 +1,5 @@
+import { escapePromptSlotValue } from "./prompt-hygiene";
+
 export const BASE_COMPONENT_MAP = Object.freeze({
   "{{BASE_KNOWLEDGE_POLICY}}": "knowledge-policy",
   "{{BASE_OUTPUT_FORMAT}}": "output-format",
@@ -33,7 +35,7 @@ export function renderPromptTemplate(
   // Replace only the original template tokens. Inserted note text is never
   // scanned again, even if it contains the name of another template slot.
   const prompt = content.replace(/\{\{([^}]+)\}\}/g, (placeholder, key: string) => {
-    if (Object.hasOwn(slots, key)) return slots[key];
+    if (Object.hasOwn(slots, key)) return escapePromptSlotValue(slots[key]);
     if (optionalSlots.includes(key)) return "";
     unreplacedVariables.push(placeholder);
     return placeholder;

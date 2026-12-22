@@ -20,6 +20,13 @@ describe("ResponsePipeline", () => {
       .resolves.toMatchObject({ ok: false, error: { code: "E211_MODEL_SCHEMA_VIOLATION", details: { taskId: "task-1" } } });
   });
 
+  it("cleans leaked prompt tags and restores escaped note text in nested fields", async () => {
+    const nested = { type: "object", required: ["items"], properties: { items: { type: "array", items: schema } } };
+    const rawOutput = JSON.stringify({ items: [{ name: "<note_body>正文</note_body>" }, { name: "&lt;metadata&gt;" }] });
+    await expect(new ResponsePipeline(new Validator()).validate({ taskId: "task-1", rawOutput, schema: nested }))
+      .resolves.toEqual(ok({ items: [{ name: "正文" }, { name: "<metadata>" }] }));
+  });
+
   it("fails invalid JSON locally without an additional model pass", async () => {
     const pipeline = new ResponsePipeline(new Validator());
 

@@ -55,10 +55,3 @@ export function toProviderProbeReadModel(
 
   return { outcome, chat, embedding, ...(target ? { target } : {}), ...(result.value.embeddingProbe ? { embeddingProbe: result.value.embeddingProbe } : {}) };
 }
-
-export function failedProviderProbe(config: ProviderConfig): ProviderProbeReadModel {
-  return toProviderProbeReadModel(
-    { ok: false, error: { code: "E500_INTERNAL_ERROR", message: "服务测试失败" } },
-    config,
-  );
-}

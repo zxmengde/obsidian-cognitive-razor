@@ -33,9 +33,7 @@ describe("StageCatalog contract", () => {
       }
 
       expect(stage.labelKey).toMatch(/^workbench\.stages\./);
-      expect(stage.shortLabelKey).toMatch(/^workbench\.stages\./);
       expect(readLocaleKey(stage.labelKey)).toEqual(expect.any(String));
-      expect(readLocaleKey(stage.shortLabelKey)).toEqual(expect.any(String));
       expect(stage.promptTemplateKey).toMatch(/^[^/]+\/[^/]+/);
       expect(existsSync(resolve(process.cwd(), "prompts", `${stage.promptTemplateKey}.md`))).toBe(true);
       expect(stage.outputSchemaKey).toBeTruthy();

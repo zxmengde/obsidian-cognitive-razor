@@ -4,6 +4,7 @@ import type { PromptManager } from "./prompt-manager";
 import { buildTaskChatRequest } from "./task-execution-support";
 import { validateChatFinishReason } from "./provider-response-parsers";
 import { repairLatexText, unwrapMarkdownCodeFence } from "./latex-repair";
+import { cleanModelText } from "./prompt-hygiene";
 
 export class CardsTaskExecutor {
   constructor(private readonly deps: { providerManager: ModelGateway; promptManager: PromptManager }) {}
@@ -14,8 +15,8 @@ export class CardsTaskExecutor {
     if (signal.aborted) return err("E206_PROVIDER_REQUEST_UNCERTAIN", "卡片请求已中断，不追加结果");
     const finish = validateChatFinishReason(response.value.finishReason, { taskId: task.id });
     if (!finish.ok) return finish;
-    // 静默剥离模型误套在外层的单一 ```markdown 围栏，并修复 LaTeX 公式定界符与转义。
-    const unwrapped = unwrapMarkdownCodeFence(response.value.content).markdown;
+    // 静默剥离模型误套在外层的单一 ```markdown 围栏，处理提示词标签，并修复 LaTeX 定界符与转义。
+    const unwrapped = cleanModelText(unwrapMarkdownCodeFence(response.value.content).markdown).trim();
     const markdown = repairLatexText(unwrapped).text;
     let isJson = false;
     try { const parsed: unknown = JSON.parse(markdown); isJson = parsed !== null && typeof parsed === "object"; } catch { /* Markdown is not JSON. */ }

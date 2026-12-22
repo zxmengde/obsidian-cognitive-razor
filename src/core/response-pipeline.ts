@@ -7,11 +7,18 @@ import type {
 import type { Validator } from "../data/validator";
 import { validateChatFinishReason } from "./provider-response-parsers";
 import { repairLatexInJsonValue } from "./latex-repair";
+import { cleanModelText } from "./prompt-hygiene";
+import { mapJsonStrings } from "../utils/json-strings";
 
 export interface ResponseValidationRequest {
   taskId: string;
   rawOutput: string;
   schema: object;
+}
+
+/** 结构化输出进入业务前的统一净化：先处理提示词标签，再修复 LaTeX。 */
+export function normalizeModelJson<T>(value: T): T {
+  return repairLatexInJsonValue(mapJsonStrings(value, cleanModelText)).value;
 }
 
 /** Single owner for finish-reason and local schema validation. */
@@ -30,7 +37,7 @@ export class ResponsePipeline {
     request: ResponseValidationRequest,
   ): Promise<Result<T>> {
     const initial = await this.validator.validate(request.rawOutput, request.schema);
-    if (initial.valid) return ok(repairLatexInJsonValue(initial.data as T).value);
+    if (initial.valid) return ok(normalizeModelJson(initial.data as T));
     return this.validationError<T>(request.taskId, initial);
   }
 

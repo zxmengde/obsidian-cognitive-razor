@@ -91,6 +91,25 @@ describe("VerifyTaskExecutor", () => {
     expect(chat).toHaveBeenCalledOnce();
   });
 
+  it("removes leaked prompt tags only after citations are positioned", async () => {
+    const executor = new VerifyTaskExecutor({
+      providerManager: { chat: async () => ok({ content: "<content_to_verify>结论成立。</content_to_verify>", citations: [
+        { url: "https://example.test/source", title: "来源", startIndex: 19, endIndex: 23 },
+      ] }) } as unknown as ModelGateway,
+      promptManager: { build: () => "<system_instructions>核查</system_instructions>\n核查内容" } as unknown as PromptManager,
+      responsePipeline: new ResponsePipeline(new Validator()),
+      logger: { debug() {}, info() {}, warn() {}, error() {} },
+    });
+    const result = await executor.execute({
+      id: "verify", nodeId: "note", stageId: "verify", state: "running", createdAt: 0, updatedAt: 0, attempt: 1,
+      payload: { filePath: "note.md", currentContent: "笔记正文", noteType: "entity" },
+    }, new AbortController().signal, { attemptReason: "initial", modelSnapshot: { providerId: "provider", model: "model", capabilities: {
+      temperature: false, topP: false, reasoning: false, nativeWebSearch: false, promptCaching: false, responseContinuation: false,
+    } } });
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value.reportText).toMatch(/^结论成立.*https:\/\/example\.test\/source.*。$/);
+  });
+
   it("preserves citation positions when trimming report whitespace", async () => {
     const logger: ILogger = { debug() {}, info() {}, warn() {}, error() {} };
     const executor = new VerifyTaskExecutor({

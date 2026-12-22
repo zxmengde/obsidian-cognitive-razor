@@ -13,6 +13,7 @@ import type { CruidCache } from "./cruid-cache";
 import type { DuplicateManager } from "./duplicate-manager";
 import type { ModelGateway } from "./model-gateway";
 import type { PromptManager } from "./prompt-manager";
+import { normalizeModelJson } from "./response-pipeline";
 import { buildTaskChatRequest } from "./task-execution-support";
 import { extractFrontmatter, generateMarkdownContent, normalizeParents } from "./frontmatter-utils";
 import { resolveTaskModelSnapshot } from "./task-model-resolver";
@@ -382,7 +383,7 @@ export class DuplicateMergeService {
     let parsed: unknown;
     try { parsed = JSON.parse(response.value.content); } catch { return err("E205_PROVIDER_REQUEST_INVALID", "合并模型返回的 JSON 无效"); }
     if (!validDraft(parsed)) return err("E205_PROVIDER_REQUEST_INVALID", "合并模型返回字段不完整");
-    const raw = parsed as Record<string, unknown>;
+    const raw = normalizeModelJson(parsed as Record<string, unknown>);
     // The model may omit ancestry. Preserve it in the editable preview only;
     // confirmation remains authoritative so deleted/edited parents stay that way.
     const draft: DuplicateMergeDraft = {
