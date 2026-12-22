@@ -164,6 +164,9 @@ describe("task model settings page", () => {
       expect(page.textContent).toContain("继承服务默认模型：inherited-model");
       expect(update).not.toHaveBeenCalled();
       expect(env.save).not.toHaveBeenCalled();
+      const details = await openTaskPage(env, "记忆卡片", true);
+      expect(details.querySelector("#tmc-cards-nativeWebSearch")).not.toBeNull();
+      expect(details.querySelector("#tmc-cards-responseContinuation")).toBeNull();
     } finally { await env.cleanup(); }
   });
 

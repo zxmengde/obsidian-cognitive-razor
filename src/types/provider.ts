@@ -47,7 +47,7 @@ export type ChatResponseFormat = {
         };
     };
 
-export type WebSearchPurpose = "write" | "verify";
+export type WebSearchPurpose = "write" | "verify" | "cards";
 
 /** 跨协议统一的思考强度值。具体协议/模型能力由 Provider 返回错误决定。 */
 export type ReasoningEffort = string;
@@ -55,7 +55,7 @@ export type ReasoningEffort = string;
 /** Why this external attempt is being made; network retries are tracked separately. */
 export type ProviderAttemptReason = "initial" | "automatic-retry" | "manual-retry";
 
-/** Native search is declared only by Write and Verify task requests. */
+/** Native search is declared by Write, Verify and Cards task requests. */
 type WebSearchOptions = { purpose: WebSearchPurpose };
 
 /** Whitelisted official Responses output items, decoded by responses-replay. */

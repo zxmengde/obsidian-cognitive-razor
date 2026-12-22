@@ -133,7 +133,7 @@ describe.sequential("prompt exports match actual production transport", () => {
     }
     const cards = outputs.get("cards")!;
     expect(cards).toMatchObject({ model: "dedicated-cards-model", max_output_tokens: 777, stream: true });
-    expect(cards).not.toHaveProperty("tools"); expect(cards).not.toHaveProperty("text"); expect(cards).not.toHaveProperty("reasoning");
+    expect(cards).toHaveProperty("tools"); expect(cards).not.toHaveProperty("text"); expect(cards).not.toHaveProperty("reasoning");
     expect(outputs.get("merge")).toHaveProperty("text.format.schema.properties.parents");
     expect(outputs.get("verify")).toHaveProperty("tools"); expect(outputs.get("verify")).not.toHaveProperty("text");
     expect(JSON.stringify(outputs.get("verify"))).toContain("_verify_context");

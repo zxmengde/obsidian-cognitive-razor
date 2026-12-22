@@ -328,7 +328,7 @@ export function buildTaskPage(
 
   // ---- 能力 ----
   const capabilityKeys: BooleanCapability[] = [
-    ...(taskType === "write" || taskType === "verify" ? ["nativeWebSearch" as const] : []),
+    ...(taskType === "write" || taskType === "verify" || taskType === "cards" ? ["nativeWebSearch" as const] : []),
     // 提示词缓存支持 OpenAI Responses 与 Anthropic Messages；续传仅支持 Responses。
     ...(activeApiFormat === "openai-responses" || activeApiFormat === "anthropic-messages" ? ["promptCaching" as const] : []),
     ...(activeApiFormat === "openai-responses" && taskType !== "cards" ? ["responseContinuation" as const] : []),

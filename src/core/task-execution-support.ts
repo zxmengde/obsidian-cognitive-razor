@@ -206,8 +206,8 @@ export function buildTaskChatRequest(
     const schema = buildStrictJsonSchema(structuredSchema);
     request.response_format = buildJsonSchemaResponseFormat(`${taskType}_output`, schema);
   }
-  if (modelSnapshot.capabilities?.nativeWebSearch && (taskType === "write" || taskType === "verify")) {
-    request.webSearch = { purpose: taskType === "verify" ? "verify" : "write" };
+  if (modelSnapshot.capabilities?.nativeWebSearch && (taskType === "write" || taskType === "verify" || taskType === "cards")) {
+    request.webSearch = { purpose: taskType };
   }
 
   return request;

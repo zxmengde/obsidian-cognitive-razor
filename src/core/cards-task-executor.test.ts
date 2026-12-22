@@ -21,14 +21,20 @@ async function setup(content: string, finishReason = "stop") {
 }
 
 describe("cards executor", () => {
-  it("sends complete body with the independent model and no Verify search, schema, or history", async () => {
+  it("sends complete body with the independent model, enables cards webSearch when configured, and omits schema or history", async () => {
     const f = await setup("## 问题\n答案\n\n|问|答|\n|---|---|\n|一|二|\n\n概念是==关系==。");
     expect((await f.executor.execute(f.task, new AbortController().signal, f.context)).ok).toBe(true);
     const request = f.chat.mock.calls[0][0];
-    expect(request).toMatchObject({ providerId: "cards-provider", model: "cards-model", maxTokens: 2048 });
+    expect(request).toMatchObject({ providerId: "cards-provider", model: "cards-model", maxTokens: 2048, webSearch: { purpose: "cards" } });
     expect(request.messages).toHaveLength(2);
     expect(request.messages[1].content).toContain("知识".repeat(7000));
-    expect(request.webSearch).toBeUndefined(); expect(request.response_format).toBeUndefined(); expect(request.previousResponseId).toBeUndefined();
+    expect(request.response_format).toBeUndefined(); expect(request.previousResponseId).toBeUndefined();
+  });
+  it("omits webSearch when nativeWebSearch is disabled for cards", async () => {
+    const f = await setup("## 问题\n答案");
+    const offlineContext: TaskExecutionContext = { ...f.context, modelSnapshot: { ...f.context.modelSnapshot, capabilities: { ...f.context.modelSnapshot.capabilities!, nativeWebSearch: false } } };
+    expect((await f.executor.execute(f.task, new AbortController().signal, offlineContext)).ok).toBe(true);
+    expect(f.chat.mock.calls[0][0].webSearch).toBeUndefined();
   });
   it("accepts a Markdown link at the start instead of treating it as JSON", async () => {
     const f = await setup("[背景](https://example.test)\n\n## 问题\n答案");

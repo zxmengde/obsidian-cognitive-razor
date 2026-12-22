@@ -44,6 +44,7 @@ export function unsupportedOpenAIReasoningEffort(apiFormat: ProviderConfig["apiF
 const WEB_SEARCH_PURPOSE_INSTRUCTIONS: Record<WebSearchPurpose, string> = {
   write: "为当前写作补足事实证据。",
   verify: "核对待审主张的证据。",
+  cards: "按需核实细节或引入真实案例以设计理解题。",
 };
 
 interface ResolvedWebSearchOptions {
