@@ -68,8 +68,6 @@
             cancelled: t.workbench.queueStatus.cancelled,
         }[state];
     }
-
-
 </script>
 
 <div class="cr-task-list" role="list">
@@ -94,16 +92,15 @@
                 </p>
                 {#if (task.localSavePending || task.stageId !== 'cards') && (task.state === 'failed' || task.state === 'interrupted')}<Button variant="secondary" size="sm" disabled={disabled} onclick={() => onretry(task.id)} ariaLabel={task.localSavePending ? t.workbench.queueStatus.retrySave : t.workbench.queueStatus.retry}>{task.localSavePending ? t.workbench.queueStatus.retrySave : failure.uncertain ? t.workbench.product.resend : t.workbench.queueStatus.retry}</Button>{/if}
                 <details class="cr-task-feedback">
-                    <summary>{t.workbench.queueStatus.compactDetails} ›</summary>
+                    <summary>{t.workbench.queueStatus.compactDetails}<Icon name="chevron-right" className="cr-disclosure" /></summary>
+                    <!-- 原因已写在上面一行，这里只补充诊断数据和下一步，不再重复。 -->
                     <div class="cr-task-resolution" class:cr-task-resolution--uncertain={failure.uncertain}>
-                        {#if failure.uncertain}<strong>{t.workbench.product.confirmLast}</strong><p>{t.workbench.product.unknownHint}</p>{:else}<p>{failure.message}</p>{/if}
-                        <details class="cr-task-technical"><summary>{t.workbench.product.technicalDetails} ›</summary>
-                            {#if failure.upstreamStatus !== undefined}<p>{ctx.i18n.format('workbench.queueStatus.upstreamFailure', {status: failure.upstreamStatus})}</p>
-                            {:else if failure.requestTimeoutMs !== undefined}<p>{ctx.i18n.format('workbench.queueStatus.localTimeout', {seconds: failure.requestTimeoutMs / 1000})}</p>
-                            {:else}<p>{failure.message}</p>{/if}
-                            {#if failure.elapsedSeconds !== undefined}<p>{ctx.i18n.format('workbench.queueStatus.elapsedRun', {seconds: failure.elapsedSeconds})}</p>{/if}
-                            <p>{failure.uncertain ? t.workbench.queueStatus.uncertainNextStep : failure.details || t.workbench.queueStatus.failureNextStep}</p>
-                        </details>
+                        {#if failure.uncertain}<strong>{t.workbench.product.confirmLast}</strong>{/if}
+                        {#if failure.upstreamStatus !== undefined}<p>{ctx.i18n.format('workbench.queueStatus.upstreamFailure', {status: failure.upstreamStatus})}</p>
+                        {:else if failure.requestTimeoutMs !== undefined}<p>{ctx.i18n.format('workbench.queueStatus.localTimeout', {seconds: failure.requestTimeoutMs / 1000})}</p>
+                        {:else if failure.uncertain}<p>{failure.message}</p>{/if}
+                        {#if failure.elapsedSeconds !== undefined}<p>{ctx.i18n.format('workbench.queueStatus.elapsedRun', {seconds: failure.elapsedSeconds})}</p>{/if}
+                        <p>{failure.uncertain ? t.workbench.queueStatus.uncertainNextStep : failure.details || t.workbench.queueStatus.failureNextStep}</p>
                     </div>
                 </details>
             {/if}
@@ -128,29 +125,25 @@
     .cr-task-item--selectable { grid-template-columns: 20px minmax(0,1fr) auto; }
     .cr-task-select { width: 16px; height: 16px; margin: 0; }
     .cr-task-name { color: var(--cr-text-normal); font-size: var(--cr-font-base); font-weight: 500; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-    .cr-task-actions { justify-self: end; display: flex; gap: 12px; }
-    .cr-task-actions :global(button) { min-height: 0; padding: 0; font-size: var(--cr-font-xs); }
-    .cr-task-meta { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; color: var(--cr-text-muted); font-size: var(--cr-font-xs); min-width: 0; }
-    .cr-task-item--selectable .cr-task-meta, .cr-task-item--selectable .cr-task-feedback { grid-column: 2 / -1; }
-    .cr-task-stage::after { content: ' ·'; }
-    .cr-task-state--running { color: var(--cr-interactive-accent); }
+    .cr-task-actions { justify-self: end; display: flex; gap: var(--cr-space-3); }
+    .cr-task-actions :global(button) { min-height: 24px; padding: 0; font-size: var(--cr-font-xs); }
+    .cr-task-meta { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: var(--cr-space-1h); color: var(--cr-text-muted); font-size: var(--cr-font-xs); min-width: 0; }
+        .cr-task-stage::after { content: ' ·'; }
+    .cr-task-state--running { color: var(--cr-text-accent); }
     /* A failed row must be recognizable without reading the label text. */
     .cr-task-state--failed { color: var(--cr-text-error); font-weight: 600; }
     .cr-task-state--interrupted { color: var(--cr-text-warning); font-weight: 600; }
     .cr-task-reason { grid-column: 1 / -1; margin: 0; color: var(--cr-text-error); font-size: var(--cr-font-xs); line-height: 1.6; overflow-wrap: anywhere; }
     .cr-task-reason--uncertain { color: var(--cr-text-warning); }
-    .cr-task-item > :global(.cr-btn-secondary) { grid-column: 1 / -1; justify-self: start; min-height: 26px; padding: 2px var(--cr-space-2); font-size: var(--cr-font-xs); }
+    .cr-task-item > :global(.cr-btn-secondary) { grid-column: 1 / -1; justify-self: start; min-height: 28px; padding: var(--cr-space-half) var(--cr-space-2); font-size: var(--cr-font-xs); }
     .cr-task-feedback { grid-column: 1 / -1; min-width: 0; font-size: var(--cr-font-xs); color: var(--cr-text-muted); }
-    .cr-task-feedback summary { cursor: pointer; list-style: none; padding: 0; font-size: var(--cr-font-xs); }
-    .cr-task-resolution { margin-top: 12px; padding: 12px; background: var(--cr-bg-secondary); border-radius: var(--cr-field-radius); display: flex; align-items: baseline; flex-wrap: wrap; gap: 14px 12px; }
+    .cr-task-feedback summary { display: inline-flex; align-items: center; min-height: 24px; cursor: pointer; list-style: none; }
+    .cr-task-resolution { display: flex; flex-direction: column; gap: var(--cr-space-2); margin-top: var(--cr-space-1); padding: var(--cr-space-3); background: var(--cr-bg-secondary); border-radius: var(--cr-field-radius); }
     .cr-task-resolution--uncertain { background: var(--cr-overlay-warning-10); }
-    .cr-task-resolution > strong { width: 100%; font-size: var(--cr-font-sm); color: var(--cr-text-warning); }
-    .cr-task-resolution > p { width: 100%; }
-    .cr-task-resolution p { margin: 0; line-height: 1.75; overflow-wrap: anywhere; }
-    .cr-task-resolution :global(.cr-btn-ghost) { margin-left: auto; padding: 0; min-height: 28px; color: var(--cr-interactive-accent); font-size: var(--cr-font-xs); }
-    .cr-task-technical { min-width: 0; flex: 1; }
-    .cr-task-technical[open] { flex-basis: 100%; }
-    .cr-task-technical p { margin-top: 12px; }
+    .cr-task-resolution > strong { font-size: var(--cr-font-sm); color: var(--cr-text-warning); }
+    .cr-task-resolution p { margin: 0; line-height: 1.6; overflow-wrap: anywhere; }
     .cr-task-detail { grid-column: 1 / -1; color: var(--cr-text-muted); font-size: var(--cr-font-xs); overflow-wrap: anywhere; }
+    /* 勾选框独占第一列，说明、按钮和详情都跟标题对齐。 */
+    .cr-task-item--selectable > :is(.cr-task-meta, .cr-task-reason, .cr-task-feedback, .cr-task-detail), .cr-task-item--selectable > :global(.cr-btn-secondary) { grid-column: 2 / -1; }
     @container cr-workbench (max-width: 620px) { .cr-task-meta { white-space: normal; overflow-wrap: anywhere; } }
 </style>

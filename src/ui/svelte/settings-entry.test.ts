@@ -42,7 +42,7 @@ beforeAll(async () => {
   workbench = new Function(`${result.outputFiles[0].text}; return CreateEntryUI;`)();
 });
 
-beforeEach(() => { bundle.intent.clearSettingsSection(); });
+beforeEach(() => { bundle.intent.takeSettingsSection(); });
 
 afterAll(() => { document.body.replaceChildren(); });
 
@@ -97,7 +97,7 @@ describe('connection test as a service row action', () => {
     await withEnv(async (env) => {
       const i18n = new I18n();
       const row = findRow(env.tab.containerEl, 'daily');
-      expect(row.textContent).not.toContain(i18n.t('settings.redesign.testUsingProvider'));
+      expect(row.textContent).not.toContain('按此服务测试任务');
 
       row.querySelector<HTMLElement>('[aria-label="更多操作 daily"]')!.click();
       const menu = env.bundle.obs.shownMenus.at(-1)!;

@@ -41,8 +41,15 @@
             timer = window.setTimeout(refresh, RESCAN_DELAY_MS);
         };
         const resolved = ctx.app.metadataCache.on('resolved', rescan);
-        // 目录方案变化会改变哪些链接算作知识节点。
-        const unsubscribe = ctx.settingsApplication.subscribeSettings((next) => { settings = next; rescan(); });
+        let directories = JSON.stringify(ctx.settingsApplication.getSettings().directoryScheme);
+        const unsubscribe = ctx.settingsApplication.subscribeSettings((next) => {
+            settings = next;
+            // 只有目录方案会改变哪些链接算作知识节点，其他设置变化不必重扫全库。
+            const nextDirectories = JSON.stringify(next.directoryScheme);
+            if (nextDirectories === directories) return;
+            directories = nextDirectories;
+            rescan();
+        });
         return () => { window.clearTimeout(timer); ctx.app.metadataCache.offref(resolved); unsubscribe(); };
     });
 

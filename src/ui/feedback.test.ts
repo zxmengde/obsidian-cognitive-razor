@@ -120,7 +120,7 @@ describe("feedback 统一反馈服务", () => {
             expect(mockNoticeInstances[0].duration).toBe(6000);
         });
 
-        it("Error 对象通过 safeErrorMessage 过滤，返回 fallback", () => {
+        it("Error 对象通过统一投影过滤，返回 fallback", () => {
             showError(new Error("internal stack trace"), "操作失败");
             expect(mockNoticeInstances).toHaveLength(1);
             expect(mockNoticeInstances[0].message).toBe("操作失败");

@@ -3,8 +3,6 @@
 
   靠近问题发生位置显示反馈信息，支持展开详情。
   使用 aria-live="assertive" 确保屏幕阅读器播报。
-
-  @see UI/UX 优化计划 §3.4
 -->
 <script lang="ts">
     import Icon from './Icon.svelte';
@@ -46,6 +44,7 @@
         <span class="cr-inline-alert__message">{message}</span>
         {#if details}
             <button
+                type="button"
                 class="cr-inline-alert__toggle"
                 onclick={() => expanded = !expanded}
                 aria-expanded={expanded}
@@ -80,12 +79,12 @@
 
     .cr-inline-alert--success {
         background: var(--cr-overlay-success-10);
-        color: var(--cr-status-success);
+        color: var(--cr-text-success);
     }
 
     .cr-inline-alert--info {
         background: var(--cr-overlay-info-15);
-        color: var(--cr-status-info);
+        color: var(--cr-text-info);
     }
 
     .cr-inline-alert__header {
@@ -97,6 +96,7 @@
     .cr-inline-alert__message {
         flex: 1;
         min-width: 0;
+        overflow-wrap: anywhere;
     }
 
     .cr-inline-alert__toggle {
@@ -104,10 +104,14 @@
         border: none;
         color: inherit;
         cursor: pointer;
+        box-shadow: none;
+        width: 24px;
+        height: 24px;
         padding: 0;
         display: flex;
         align-items: center;
-        opacity: 0.7;
+        justify-content: center;
+        opacity: 0.8;
     }
 
     .cr-inline-alert__toggle:hover {
@@ -121,6 +125,6 @@
         opacity: 0.8;
         font-size: var(--cr-font-xs);
         white-space: pre-wrap;
-        word-break: break-all;
+        overflow-wrap: anywhere;
     }
 </style>

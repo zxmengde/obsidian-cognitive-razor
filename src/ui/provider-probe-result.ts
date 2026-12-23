@@ -3,16 +3,6 @@ import type { ProviderCapabilities, ProviderConfig, Result, TaskType } from "../
 export type ProviderProbeOutcome = "success" | "partial" | "failed" | "uncertain";
 export type ProviderCapabilityStatus = "available" | "unavailable" | "disabled";
 
-/** Public summary only: the editable connection form retains the user's exact URL. */
-export function publicProviderEndpoint(raw?: string): string {
-  if (!raw) return '—';
-  try {
-    const url = new URL(raw);
-    url.username = ''; url.password = ''; url.search = ''; url.hash = '';
-    return url.toString().replace(/\/+$/, '');
-  } catch { return '—'; }
-}
-
 export interface ProviderProbeReadModel {
   outcome: ProviderProbeOutcome;
   chat: ProviderCapabilityStatus;

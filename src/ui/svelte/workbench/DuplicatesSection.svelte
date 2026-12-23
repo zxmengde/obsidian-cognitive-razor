@@ -12,6 +12,7 @@
     import { SvelteMap, SvelteSet } from 'svelte/reactivity';
     import { getWorkbenchContext } from '../../bridge/context';
     import Button from '../../components/Button.svelte';
+    import Icon from '../../components/Icon.svelte';
     import InlineAlert from '../../components/InlineAlert.svelte';
     import DuplicateItem from './DuplicateItem.svelte';
     import type { DuplicatePair, DuplicateMergePreview, TaskRecord } from '../../../types';
@@ -39,6 +40,9 @@
     let displaySettings = $state(ctx.settingsApplication.getSettings());
     const unsubscribeSettings = ctx.settingsApplication.subscribeSettings(value => displaySettings = value);
     $effect(() => () => unsubscribeSettings());
+    const summary = $derived(!displaySettings.enableSemanticIndexing ? t.workbench.product.indexDisabled
+        : !displaySettings.enableDuplicateDetection ? t.workbench.product.duplicatesDisabled
+        : pairs.length > 0 ? ctx.i18n.format('workbench.product.similarCount', { count: pairs.length }) : t.workbench.product.noSimilar);
     let feedback = $state<UiFeedback | null>(null);
     const dismissingIds = new SvelteSet<string>();
     let activeMergePair = $state<DuplicatePair | null>(null);
@@ -81,7 +85,6 @@
     function resolveName(nodeId: string): string {
         return duplicates.getConceptName(nodeId) ?? nodeId;
     }
-
 
     /**
      * The recovery log is a service read model, not an event stream: a merge
@@ -151,10 +154,13 @@
     async function handleDiscardRecovery(operationId: string): Promise<void> {
         if (recoveryIds.has(operationId)) return;
         recoveryIds.add(operationId);
+        feedback = null;
         try {
             const result = await duplicates.discardRecovery(operationId);
             if (result.ok) recovery = recovery.filter((operation) => operation.id !== operationId);
             else feedback = toSafeErrorFeedback(result.error, t.workbench.notifications.mergeFailed);
+        } catch (error) {
+            feedback = toSafeErrorFeedback(error, t.workbench.notifications.mergeFailed);
         } finally {
             recoveryIds.delete(operationId);
         }
@@ -181,12 +187,16 @@
 {/if}
 
 <section class="cr-duplicates-section">
-    <button class="cr-duplicates-heading" type="button" aria-expanded={!collapsed} onclick={() => collapsed = !collapsed}>
-        <span class="cr-section-title">{t.workbench.product.similarNotes}</span>
-        <span>{!displaySettings.enableSemanticIndexing ? t.workbench.product.indexDisabled : !displaySettings.enableDuplicateDetection ? t.workbench.product.duplicatesDisabled : pairs.length > 0 ? ctx.i18n.format('workbench.product.similarCount', {count: pairs.length}) : t.workbench.product.noSimilar} {pairs.length > 0 ? '›' : ''}</span>
-    </button>
-    {#if !collapsed}
-    {#if sortedPairs.length > 0}
+    {#if sortedPairs.length === 0}
+        <!-- 没有可展开的内容时只说明状态，不给一个点开仍是同一句话的按钮。 -->
+        <div class="cr-duplicates-heading"><h2 class="cr-section-title">{t.workbench.product.similarNotes}</h2><span>{summary}</span></div>
+    {:else}
+        <button class="cr-duplicates-heading" type="button" aria-expanded={!collapsed} onclick={() => collapsed = !collapsed}>
+            <span class="cr-section-title">{t.workbench.product.similarNotes}</span>
+            <span class="cr-duplicates-summary">{summary}<Icon name={collapsed ? 'chevron-right' : 'chevron-down'} /></span>
+        </button>
+    {/if}
+    {#if !collapsed && sortedPairs.length > 0}
         <div class="cr-dup-list" role="list">
             {#each sortedPairs as pair (pair.id)}
                 <div out:fade={{ duration: 150 }}>
@@ -202,9 +212,6 @@
                 </div>
             {/each}
         </div>
-    {:else}
-        <p class="cr-duplicates-empty">{!displaySettings.enableSemanticIndexing ? t.workbench.product.indexDisabled : !displaySettings.enableDuplicateDetection ? t.workbench.product.duplicatesDisabled : t.workbench.product.noSimilar}</p>
-    {/if}
     {/if}
 </section>
 
@@ -227,8 +234,9 @@
 
 <style>
     .cr-duplicates-heading { display: flex; justify-content: space-between; align-items: baseline; gap: var(--cr-space-3); width: 100%; text-align: left; padding: 0; height: auto; border: 0; box-shadow: none; background: none; color: var(--cr-text-normal); }
-    .cr-duplicates-heading span:not(.cr-section-title) { font-size: var(--cr-font-xs); color: var(--cr-text-muted); }
-    .cr-duplicates-empty { color: var(--cr-text-muted); font-size: var(--cr-font-xs); margin-top: var(--cr-space-3); }
+    .cr-duplicates-heading > span:not(.cr-section-title) { font-size: var(--cr-font-xs); color: var(--cr-text-muted); }
+    button.cr-duplicates-heading { cursor: pointer; }
+    .cr-duplicates-summary { display: inline-flex; align-items: center; }
     .cr-dup-list {
         display: flex;
         flex-direction: column;
@@ -262,6 +270,7 @@
 
     .cr-dup-recovery__item {
         justify-content: space-between;
+        overflow-wrap: anywhere;
         padding-top: var(--cr-space-1);
         border-top: 1px solid var(--cr-border);
     }

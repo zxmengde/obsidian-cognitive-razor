@@ -13,7 +13,7 @@
     import { SvelteSet } from 'svelte/reactivity';
     import { getWorkbenchContext } from '../../bridge/context';
     import Button from '../../components/Button.svelte';
-    import EmptyState from '../../components/EmptyState.svelte';
+    import Icon from '../../components/Icon.svelte';
     import ConfirmModal from '../../components/ConfirmModal.svelte';
     import InlineAlert from '../../components/InlineAlert.svelte';
     import QueueTaskList from './QueueTaskList.svelte';
@@ -33,8 +33,6 @@
         type QueueFilter,
         type StageFilter,
     } from '../../queue-view';
-
-    type ConfirmAction = 'clear-history' | null;
 
     let {
         status,
@@ -61,7 +59,7 @@
         if (nextPageSize !== pageSize) { pageSize = nextPageSize; visibleLimit = nextPageSize; historyLimit = nextPageSize; }
     });
     $effect(() => () => unsubscribeDisplaySettings());
-    let pendingConfirmation = $state<ConfirmAction>(null);
+    let confirmingClear = $state(false);
     let uncertainRetryTaskId = $state<string | null>(null);
     let feedback = $state<UiFeedback | null>(null);
     let actionRunning = $state(false);
@@ -187,8 +185,8 @@
         await runSelectedAction(selection.selectedRemovable, (taskId) => queue.remove(taskId));
     }
 
-    async function confirmBatchAction(): Promise<void> {
-        pendingConfirmation = null;
+    async function clearHistory(): Promise<void> {
+        confirmingClear = false;
         await runQueueAction(() => queue.removeTerminal());
     }
 </script>
@@ -201,7 +199,7 @@
         {/if}
     </div>
     <div class="cr-queue-details">
-        <QueueManagementPanel
+        {#if tasks.length > 0 || managing}<QueueManagementPanel
             bind:open={managing}
             {status}
             bind:stateFilter
@@ -213,12 +211,12 @@
             onStateFilter={handleStateFilter}
             onStageFilter={handleStageFilter}
             onToggleSelectAll={toggleSelectAll}
-            onClearHistory={() => pendingConfirmation = 'clear-history'}
+            onClearHistory={() => confirmingClear = true}
             onRetrySelected={handleRetrySelected}
             onCancelSelected={handleCancelSelected}
             onRemoveSelected={handleRemoveSelected}
             onRetryFailed={handleRetryFailed}
-        />
+        />{/if}
         {#if attentionCount > 0}<p class="cr-queue-uncertain-notice" role="status">{ctx.i18n.format(uncertainCount === attentionCount ? 'workbench.product.needsAttention' : 'workbench.product.needsHandling', {count: attentionCount})}</p>{/if}
         {#if displayedTasks.length > 0}
             <QueueTaskList
@@ -237,11 +235,11 @@
                 </Button>
             {/if}
         {:else}
-            {#if tasks.length === 0}<div class="cr-queue-empty"><p>{t.workbench.product.noTasks}</p><p>{t.workbench.product.noTasksHint}</p></div>{:else if stateFilter !== 'all'}<EmptyState message={t.workbench.queueStatus.noFilteredTasks} icon="inbox" />{/if}
+            {#if tasks.length === 0}<div class="cr-queue-empty"><p>{t.workbench.product.noTasks}</p><p>{t.workbench.product.noTasksHint}</p></div>{:else if historyTasks.length === 0}<p class="cr-section-hint">{t.workbench.queueStatus.noFilteredTasks}</p>{/if}
         {/if}
         {#if historyTasks.length > 0}
             <details class="cr-queue-history" bind:open={historyOpen}>
-                <summary><span>{ctx.i18n.format('workbench.product.historySummary', {completed: status.completed, cancelled: status.cancelled})}</span><span>{t.workbench.product.viewHistory} ›</span></summary>
+                <summary><span>{ctx.i18n.format('workbench.product.historySummary', {completed: status.completed, cancelled: status.cancelled})}</span><span class="cr-queue-history__cue">{t.workbench.product.viewHistory}<Icon name="chevron-right" className="cr-disclosure" /></span></summary>
                 {#if historyOpen}
                 <QueueTaskList tasks={historyTasks.slice(0, historyLimit)} {selectedIds} selectable={managing} onselect={selectTask} onretry={handleRetry} oncancel={handleCancel} onremove={handleRemove} disabled={actionRunning} />
                 {#if historyTasks.length > historyLimit}
@@ -257,15 +255,15 @@
     <InlineAlert level={feedback.level} message={feedback.message} details={feedback.details} {detailsToggleLabels} />
 {/if}
 
-{#if pendingConfirmation === 'clear-history'}
+{#if confirmingClear}
     <ConfirmModal
         title={t.workbench.queueStatus.clearHistoryConfirmTitle}
         message={t.workbench.queueStatus.clearHistoryConfirmMessage + (status.interrupted > 0 ? ` ${t.workbench.queueStatus.clearHistoryKeepsUncertain}` : '')}
         confirmLabel={t.workbench.queueStatus.clearHistory}
         cancelLabel={t.common.cancel}
         danger={true}
-        onconfirm={confirmBatchAction}
-        oncancel={() => pendingConfirmation = null}
+        onconfirm={() => void clearHistory()}
+        oncancel={() => confirmingClear = false}
     />
 {/if}
 
@@ -284,10 +282,11 @@
 <style>
     .cr-queue-section { position: relative; min-width: 0; }
     .cr-queue-status-bar { display: flex; align-items: baseline; gap: var(--cr-space-3); margin-bottom: var(--cr-space-3); padding-right: 80px; }
-    .cr-queue-status-bar :global(button) { padding: 0; font-size: var(--cr-font-xs); min-height: 0; }
+    .cr-queue-status-bar :global(button) { padding: 0; font-size: var(--cr-font-xs); min-height: 24px; }
     .cr-queue-uncertain-notice { margin: 0 0 var(--cr-space-4); color: var(--cr-text-warning); font-size: var(--cr-font-sm); }
     .cr-queue-history { margin-top: var(--cr-space-4); border-top: 1px solid var(--cr-border); }
     .cr-queue-history > summary { display: flex; justify-content: space-between; gap: var(--cr-space-3); padding-top: var(--cr-space-3); font-size: var(--cr-font-xs); color: var(--cr-text-muted); cursor: pointer; list-style: none; }
+    .cr-queue-history__cue { display: inline-flex; align-items: center; flex-shrink: 0; }
     .cr-queue-empty p { margin: 0; color: var(--cr-text-muted); font-size: var(--cr-font-sm); line-height: var(--cr-line-height-body); }
-    .cr-queue-empty p + p { margin-top: var(--cr-space-1); font-size: var(--cr-font-xs); color: var(--cr-text-faint); }
+    .cr-queue-empty p + p { margin-top: var(--cr-space-1); font-size: var(--cr-font-xs); }
 </style>

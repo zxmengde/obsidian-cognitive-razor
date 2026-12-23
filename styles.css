@@ -1,9 +1,8 @@
 /**
  * Cognitive Razor - Obsidian Plugin Styles
  *
- * 全局样式：仅保留 CSS 变量定义、按钮系统、工具类、
- * 动画关键帧、无障碍增强和响应式断点。
- * 所有组件样式已迁移至 Svelte scoped styles。
+ * 全局样式：CSS 变量、按钮、动画、无障碍增强与响应式规则。
+ * 组件自身的样式写在各 Svelte 文件里。
  */
 
 /* ========================================
@@ -26,7 +25,6 @@
     /* 背景 */
     --cr-bg-base: var(--background-primary);
     --cr-bg-secondary: var(--background-secondary);
-    --cr-bg-surface: var(--background-secondary);
     --cr-bg-hover: var(--background-modifier-hover);
     --cr-bg-active: var(--background-modifier-active-hover, var(--background-modifier-hover));
     --cr-bg-border-hover: var(--background-modifier-border-hover, var(--background-modifier-border));
@@ -42,6 +40,8 @@
     --cr-text-on-accent: var(--text-on-accent);
     --cr-text-error: color-mix(in srgb, var(--text-error) 75%, var(--text-normal));
     --cr-text-warning: color-mix(in srgb, var(--color-orange) 55%, var(--text-normal));
+    --cr-text-success: color-mix(in srgb, var(--color-green) 55%, var(--text-normal));
+    --cr-text-info: color-mix(in srgb, var(--color-blue) 55%, var(--text-normal));
 
     /* 边框 */
     --cr-border: var(--background-modifier-border);
@@ -80,10 +80,8 @@
     --cr-font-xs: var(--font-ui-smaller, 12px);
     --cr-line-height-body: 1.5;
     --cr-line-height-compact: 1.3;
-}
 
-/* Product surfaces inherit the active Obsidian theme. */
-.cr-scope {
+    /* === 工作台与设置页 === */
     --cr-field-radius: var(--radius-s, 4px);
     --cr-font-fine: var(--font-ui-smaller, 12px);
     --cr-heading-workbench: var(--font-ui-large, 20px);
@@ -93,7 +91,6 @@
 }
 .cr-scope:has(.cr-workbench-root) { background: var(--cr-bg-base); padding: 0; }
 .cr-scope .cr-workbench-root { color: var(--cr-text-normal); }
-.cr-scope .cr-btn-primary, .cr-scope .cr-btn-secondary { border-radius: var(--cr-field-radius); }
 
 /* ========================================
    2. 动画关键帧
@@ -108,7 +105,7 @@
    3. 全局工具类
    ======================================== */
 
-/* 加载旋转器（Button.svelte、ExpandPanel.svelte、ProviderCard.svelte 使用） */
+/* 加载旋转器 */
 .cr-scope .cr-loading-spinner {
     border: 2px solid var(--cr-border);
     border-top: 2px solid var(--cr-interactive-accent);
@@ -122,160 +119,51 @@
    4. 按钮系统
    ======================================== */
 
-/* === 按钮默认高度：32px === */
-.cr-scope .cr-btn-primary,
-.cr-scope .cr-btn-secondary,
-.cr-scope .cr-btn-ghost,
-.cr-scope .cr-btn-danger {
-    height: auto;
-    min-height: 32px;
-    white-space: normal;
+.cr-scope :is(.cr-btn-primary, .cr-btn-secondary, .cr-btn-ghost, .cr-btn-danger) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: var(--cr-space-1);
-    line-height: 1.3;
-    box-shadow: none;
-}
-
-/* --- Primary --- */
-.cr-scope .cr-btn-primary {
-    border: 1px solid var(--cr-interactive-accent);
-    border-radius: var(--cr-radius-sm);
-    background: var(--cr-interactive-accent);
-    color: var(--cr-text-on-accent);
-    cursor: pointer;
+    height: auto;
+    min-height: 32px;
     padding: var(--cr-space-2) var(--cr-space-3);
-    font-size: var(--font-ui-small);
-    font-weight: 500;
-    transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.cr-scope .cr-btn-primary:hover {
-    background: var(--cr-interactive-accent-hover);
-    border-color: var(--cr-interactive-accent-hover);
-}
-
-/* 不可用的主按钮改用中性底色：半透明强调色看起来仍像可点。加载中保持强调色表示进行中。 */
-.cr-scope .cr-btn-primary:disabled {
-    cursor: not-allowed;
-}
-.cr-scope .cr-btn-primary:disabled:not(.is-loading) {
-    border-color: var(--cr-border);
-    background: var(--cr-bg-hover);
-    color: var(--cr-text-faint);
-}
-.cr-scope .cr-btn-primary.is-loading:disabled {
-    opacity: 0.8;
-}
-
-/* --- Secondary --- */
-.cr-scope .cr-btn-secondary {
-    border: 1px solid var(--cr-border);
-    border-radius: var(--cr-radius-sm);
-    background: var(--cr-bg-surface);
-    color: var(--cr-text-normal);
-    cursor: pointer;
-    padding: var(--cr-space-2) var(--cr-space-3);
-    font-size: var(--font-ui-small);
-    font-weight: 500;
-    transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.cr-scope .cr-btn-secondary:hover {
-    background: var(--cr-bg-hover);
-    border-color: var(--cr-border-focus);
-}
-
-.cr-scope .cr-btn-secondary:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-}
-
-/* --- Ghost --- */
-.cr-scope .cr-btn-ghost {
     border: 1px solid transparent;
-    border-radius: var(--cr-radius-sm);
-    background: transparent;
-    color: var(--cr-text-muted);
-    cursor: pointer;
-    padding: var(--cr-space-2) var(--cr-space-3);
-    font-size: var(--font-ui-small);
-    font-weight: 500;
-    transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.cr-scope .cr-btn-ghost:hover {
-    background: var(--cr-bg-hover);
-    color: var(--cr-text-normal);
-}
-
-.cr-scope .cr-btn-ghost:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-}
-
-.cr-scope .cr-btn-ghost:disabled:hover {
-    background: transparent;
-    color: var(--cr-text-muted);
-    transform: none;
-}
-
-/* --- Danger --- */
-.cr-scope .cr-btn-danger {
-    border: 1px solid var(--cr-status-error);
-    border-radius: var(--cr-radius-sm);
-    background: var(--cr-status-error);
-    color: var(--cr-text-on-accent);
-    cursor: pointer;
-    padding: var(--cr-space-2) var(--cr-space-3);
-    font-size: var(--font-ui-small);
-    font-weight: 500;
-    transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.cr-scope .cr-btn-danger:hover {
-    opacity: 0.9;
-}
-
-.cr-scope .cr-btn-danger:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-}
-
-/* --- 按钮统一 active / focus 状态 --- */
-.cr-scope .cr-btn-primary:active,
-.cr-scope .cr-btn-secondary:active,
-.cr-scope .cr-btn-ghost:active,
-.cr-scope .cr-btn-danger:active {
-    transform: scale(0.98);
-}
-
-.cr-scope .cr-btn-primary:disabled:active,
-.cr-scope .cr-btn-secondary:disabled:active,
-.cr-scope .cr-btn-ghost:disabled:active,
-.cr-scope .cr-btn-danger:disabled:active {
-    transform: none;
-}
-
-.cr-scope .cr-btn-primary:focus-visible,
-.cr-scope .cr-btn-secondary:focus-visible,
-.cr-scope .cr-btn-ghost:focus-visible,
-.cr-scope .cr-btn-danger:focus-visible {
-    outline: 2px solid var(--cr-interactive-accent);
-    outline-offset: 2px;
+    border-radius: var(--cr-field-radius);
     box-shadow: none;
+    font-size: var(--cr-font-sm);
+    font-weight: 500;
+    line-height: var(--cr-line-height-compact);
+    white-space: normal;
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
+
+.cr-scope .cr-btn-primary { border-color: var(--cr-interactive-accent); background: var(--cr-interactive-accent); color: var(--cr-text-on-accent); }
+.cr-scope .cr-btn-primary { font-weight: 600; }
+.cr-scope .cr-btn-secondary { border-color: var(--cr-border); background: var(--cr-bg-secondary); color: var(--cr-text-normal); }
+.cr-scope .cr-btn-ghost { background: transparent; color: var(--cr-text-muted); }
+.cr-scope .cr-btn-danger { border-color: var(--cr-status-error); background: var(--cr-status-error); color: var(--cr-text-on-accent); }
+
+.cr-scope .cr-btn-primary:hover:not(:disabled) { border-color: var(--cr-interactive-accent-hover); background: var(--cr-interactive-accent-hover); }
+.cr-scope .cr-btn-secondary:hover:not(:disabled) { border-color: var(--cr-border-focus); background: var(--cr-bg-hover); }
+.cr-scope .cr-btn-ghost:hover:not(:disabled) { background: var(--cr-bg-hover); color: var(--cr-text-normal); }
+.cr-scope .cr-btn-danger:hover:not(:disabled) { opacity: 0.9; }
+
+.cr-scope :is(.cr-btn-primary, .cr-btn-secondary, .cr-btn-ghost, .cr-btn-danger):active:not(:disabled) { transform: scale(0.98); }
+
+.cr-scope :is(.cr-btn-primary, .cr-btn-secondary, .cr-btn-ghost, .cr-btn-danger):disabled { cursor: not-allowed; }
+.cr-scope :is(.cr-btn-secondary, .cr-btn-ghost, .cr-btn-danger):disabled { opacity: 0.5; }
+/* 不可用的主按钮改用中性底色：半透明强调色看起来仍像可点。加载中保持强调色表示进行中。 */
+.cr-scope .cr-btn-primary:disabled:not(.is-loading) { border-color: var(--cr-border); background: var(--cr-bg-hover); color: var(--cr-text-faint); }
+.cr-scope .cr-btn-primary.is-loading:disabled { opacity: 0.8; }
 
 /* --- 按钮尺寸修饰符 --- */
 
 /* 小尺寸：28px 高 */
 .cr-scope .cr-btn--sm {
-    height: auto;
     min-height: 28px;
     padding: var(--cr-space-1) var(--cr-space-2);
-    font-size: var(--font-ui-smaller);
-    line-height: 1.3;
+    font-size: var(--cr-font-xs);
 }
 
 /* 图标按钮：28px × 28px 正方形 */
@@ -284,9 +172,6 @@
     height: 28px;
     min-height: 28px;
     padding: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
     flex-shrink: 0;
 }
 
@@ -298,27 +183,7 @@
 /* 按钮加载态由 Button.svelte 内联旋转器表示（.cr-loading-spinner），不再用伪元素。 */
 
 /* ========================================
-   5. 输入框宽度类
-   ======================================== */
-
-.cr-scope .cr-input-xs {
-    width: 60px;
-}
-
-.cr-scope .cr-input-sm {
-    width: 100px;
-}
-
-.cr-scope .cr-input-md {
-    width: 160px;
-}
-
-.cr-scope .cr-input-lg {
-    width: 240px;
-}
-
-/* ========================================
-   6. 无障碍增强
+   5. 无障碍增强
    ======================================== */
 
 /* 统一焦点样式 */
@@ -335,7 +200,7 @@
 }
 
 /* ========================================
-   7. 减少动画支持（prefers-reduced-motion）
+   6. 减少动画支持（prefers-reduced-motion）
    ======================================== */
 
 @media (prefers-reduced-motion: reduce) {
@@ -356,10 +221,7 @@
     }
 
     /* 按钮 active scale 效果：禁用 */
-    .cr-scope .cr-btn-primary:active,
-    .cr-scope .cr-btn-secondary:active,
-    .cr-scope .cr-btn-ghost:active,
-    .cr-scope .cr-btn-danger:active {
+    .cr-scope :is(.cr-btn-primary, .cr-btn-secondary, .cr-btn-ghost, .cr-btn-danger):active {
         transform: none !important;
     }
 }
@@ -374,7 +236,7 @@
 }
 
 /* ========================================
-   8. 响应式布局（容器查询）
+   7. 响应式布局（容器查询）
    ======================================== */
 
 /* Workbench sizing inherits the host UI scale, not Markdown heading scale. */
@@ -399,8 +261,11 @@
 .cr-workbench-root .cr-section-title { margin: 0; padding: 0; color: var(--cr-text-normal); font-size: var(--cr-font-sm); font-weight: 600; line-height: var(--cr-line-height-compact); }
 .cr-workbench-root .cr-section-hint { margin: 0; color: var(--cr-text-muted); font-size: var(--cr-font-xs); line-height: var(--cr-line-height-body); overflow-wrap: anywhere; }
 /* 句内文字按钮：宿主按钮默认有固定高度、底色与阴影，这里还原成链接外观。 */
-.cr-workbench-root .cr-text-action { flex-shrink: 0; height: auto; padding: 0; border: 0; box-shadow: none; background: none; color: var(--cr-text-accent); font-size: var(--cr-font-xs); cursor: pointer; }
+.cr-workbench-root .cr-text-action { flex-shrink: 0; height: auto; min-height: 24px; padding: 0; border: 0; box-shadow: none; background: none; color: var(--cr-text-accent); font-size: var(--cr-font-xs); cursor: pointer; }
 .cr-workbench-root .cr-text-action:hover { text-decoration: underline; }
+/* 折叠区的箭头：展开时转向下方。 */
+.cr-workbench-root .cr-disclosure { transition: transform 0.15s ease; }
+.cr-workbench-root details[open] > summary .cr-disclosure { transform: rotate(90deg); }
 .cr-workbench-root .cr-section-icon { flex-shrink: 0; color: var(--cr-text-muted); }
 .cr-workbench-root .cr-section-icon:focus-visible { outline: 2px solid var(--cr-border-focus); outline-offset: 1px; }
 
@@ -425,11 +290,8 @@
     overflow-wrap: anywhere;
 }
 
-
-
-
 /* ========================================
-   9. 原生设置页
+   8. 原生设置页
    ======================================== */
 
 /* 设置页由 Obsidian 原生声明式设置渲染；这里只补宿主没有的状态标记，
@@ -486,10 +348,9 @@
 /* Svelte 子页面（保存位置）与服务编辑框共用的页内样式。 */
 .cr-setting-page { container-type: inline-size; min-width: 0; }
 .cr-setting-page *, .cr-setting-page *::before, .cr-setting-page *::after { box-sizing: border-box; }
-.cr-setting-page .cr-settings-hint, .cr-task-probe-result .cr-settings-hint { color: var(--cr-text-muted); line-height: var(--cr-line-height-body); font-size: var(--cr-font-sm); margin: var(--cr-space-2) 0; overflow-wrap: anywhere; }
 .cr-setting-page summary:focus-visible, .cr-setting-page button:focus-visible { outline: 2px solid var(--cr-interactive-accent); outline-offset: 2px; }
 .cr-scope.cr-setting-page input, .cr-scope.cr-setting-page select { max-width: 100%; min-width: 0; }
-.cr-scope .cr-setting-page .cr-btn-ghost, .cr-scope.cr-setting-page .cr-btn-ghost { box-shadow: none; color: var(--cr-interactive-accent); }
+.cr-scope .cr-setting-page .cr-btn-ghost, .cr-scope.cr-setting-page .cr-btn-ghost { color: var(--cr-text-accent); }
 @container (max-width: 520px) {
     .cr-setting-page .setting-item { flex-wrap: wrap; }
     .cr-setting-page .setting-item-control { width: 100%; justify-content: flex-start; }
@@ -507,5 +368,3 @@
 @media (max-width: 768px) {
     .cr-scope .cr-workbench-root.cr-workbench-root { padding: var(--cr-space-4) var(--cr-space-3); }
 }
-
-.cr-scope .cr-btn-primary { font-weight: 600; }

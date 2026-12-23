@@ -223,7 +223,7 @@ export class ServiceEditorModal extends Modal {
 
     new Setting(section).setHeading().setName(this.t("settings.redesign.optionalEmbedding"));
     this.dropdownRow(section, {
-      id: "pm-embedding-api-format", field: "apiFormat", name: this.t("modals.providerConfig.fields.embeddingApiFormat"),
+      id: "pm-embedding-api-format", name: this.t("modals.providerConfig.fields.embeddingApiFormat"),
       desc: this.t("modals.providerConfig.fields.embeddingApiFormatDesc"), value: form.embeddingApiFormat, disabled,
       options: {
         "openai-embeddings": this.t("modals.providerConfig.embeddingApiFormats.openaiEmbeddings"),
@@ -309,20 +309,11 @@ export class ServiceEditorModal extends Modal {
         form.responseContinuation, disabled, (value) => { form.responseContinuation = value; });
     }
     if (caps.serviceTier) {
-      const tierSetting = new Setting(section)
-        .setName(this.t("taskModels.fields.serviceTier"))
-        .setDesc(this.t("taskModels.fields.serviceTierDesc"));
-      tierSetting.addDropdown((dropdown) => {
-        dropdown
-          .addOption("", this.t("taskModels.fields.serviceTierDefault"))
-          .addOption("standard", this.t("taskModels.fields.serviceTierStandard"))
-          .addOption("flex", this.t("taskModels.fields.serviceTierFlex"))
-          .addOption("priority", this.t("taskModels.fields.serviceTierPriority"))
-          .setValue(form.serviceTier)
-          .setDisabled(disabled)
-          .onChange((value) => { form.serviceTier = value; this.afterEdit(); });
-        dropdown.selectEl.id = "pm-service-tier";
-        dropdown.selectEl.setAttribute("aria-label", this.t("taskModels.fields.serviceTier"));
+      this.dropdownRow(section, {
+        id: "pm-service-tier", name: this.t("taskModels.fields.serviceTier"), desc: this.t("taskModels.fields.serviceTierDesc"),
+        value: form.serviceTier, disabled,
+        options: { "": this.t("taskModels.fields.serviceTierDefault"), ...this.options.i18n.messages.taskModels.fields.serviceTiers },
+        onChange: (value) => { form.serviceTier = value; },
       });
     }
     this.textRow(section, {
@@ -397,11 +388,11 @@ export class ServiceEditorModal extends Modal {
   }
 
   private dropdownRow(parent: HTMLElement, spec: {
-    id: string; field: ServiceFormErrorKey; name: string; desc: string; value: string; disabled: boolean;
+    id: string; field?: ServiceFormErrorKey; name: string; desc: string; value: string; disabled: boolean;
     options: Record<string, string>; onChange: (value: string) => void;
   }): void {
     const setting = new Setting(parent).setName(spec.name);
-    const errorId = spec.id === "pm-api-format" ? this.describe(setting, spec.desc, [spec.field], `${spec.id}-error`) : this.describe(setting, spec.desc, [], "");
+    const errorId = this.describe(setting, spec.desc, spec.field ? [spec.field] : [], `${spec.id}-error`);
     setting.addDropdown((dropdown) => {
       dropdown.addOptions(spec.options).setValue(spec.value).setDisabled(spec.disabled).onChange((value) => {
         spec.onChange(value);

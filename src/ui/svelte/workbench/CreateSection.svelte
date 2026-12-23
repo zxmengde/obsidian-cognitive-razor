@@ -200,23 +200,23 @@
 <style>
     .cr-create-section { min-width: 0; }
     .cr-result-heading h2 { font-size: var(--cr-font-base); font-weight: 600; line-height: 1.4; margin: 0; padding: 0; color: var(--cr-text-normal); overflow-wrap: anywhere; }
-    .cr-search-row { display: flex; flex-direction: column; gap: 10px; }
+    .cr-search-row { display: flex; flex-direction: column; gap: var(--cr-space-2); }
     .cr-search-field { position: relative; min-width: 0; }
-    .cr-search-field :global(.cr-btn-ghost) { position: absolute; top: 50%; right: 8px; transform: translateY(-50%); }
-    .cr-search-input { width: 100%; height: 42px; padding: 0 40px 0 12px; border: 1px solid var(--cr-border); border-radius: var(--cr-field-radius); background: var(--cr-bg-field); color: var(--cr-text-normal); font-size: var(--cr-font-sm); box-shadow: none; }
+    .cr-search-field :global(.cr-btn-ghost) { position: absolute; top: 50%; right: var(--cr-space-2); transform: translateY(-50%); }
+    .cr-search-input { width: 100%; height: 40px; padding: 0 40px 0 var(--cr-space-3); border: 1px solid var(--cr-border); border-radius: var(--cr-field-radius); background: var(--cr-bg-field); color: var(--cr-text-normal); font-size: var(--cr-font-sm); box-shadow: none; }
     .cr-search-input:focus { border-color: var(--cr-border-focus); }
     .cr-search-row :global(.cr-btn-primary) { width: 100%; min-height: 38px; border-radius: var(--cr-field-radius); }
-    .cr-create-help { margin: var(--cr-space-3) 0 0; font-size: var(--cr-font-fine); line-height: 1.5; color: var(--cr-text-faint); }
+    .cr-create-help { margin: var(--cr-space-3) 0 0; font-size: var(--cr-font-fine); line-height: 1.5; color: var(--cr-text-muted); }
     /* The whole sentence is the button; keep it reading as a hint but show the
        pointer and focus ring of an action. Obsidian buttons default to a fixed
        height and nowrap, which overflows narrow sidebars. */
-    .cr-create-help--action { display: block; width: 100%; height: auto; padding: 0; white-space: normal; overflow-wrap: anywhere; border: 0; border-radius: var(--cr-field-radius); box-shadow: none; background: none; text-align: left; font: inherit; font-size: var(--cr-font-fine); line-height: 1.5; color: var(--cr-text-faint); cursor: pointer; }
+    .cr-create-help--action { display: block; width: 100%; height: auto; padding: 0; white-space: normal; overflow-wrap: anywhere; border: 0; border-radius: var(--cr-field-radius); box-shadow: none; background: none; text-align: left; font: inherit; font-size: var(--cr-font-fine); line-height: 1.5; color: var(--cr-text-muted); cursor: pointer; }
     .cr-create-help--action:hover .cr-create-help__cue,
     .cr-create-help--action:focus-visible .cr-create-help__cue { text-decoration: underline; }
     .cr-create-help--action:focus-visible { outline: 2px solid var(--cr-border-focus); outline-offset: 2px; }
-    .cr-create-help__cue { margin-left: var(--cr-space-1); color: var(--cr-interactive-accent); }
-    .cr-define-progress { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 4px; }
+    .cr-create-help__cue { margin-left: var(--cr-space-1); color: var(--cr-text-accent); }
+    .cr-define-progress { display: flex; align-items: center; justify-content: space-between; gap: var(--cr-space-3); margin-top: var(--cr-space-1); }
     .cr-define-progress__elapsed { color: var(--cr-text-muted); font-size: var(--cr-font-xs); font-variant-numeric: tabular-nums; }
-    .cr-result-heading { display: flex; align-items: baseline; gap: 12px; justify-content: space-between; margin-bottom: var(--cr-space-4); }
+    .cr-result-heading { display: flex; align-items: baseline; gap: var(--cr-space-3); justify-content: space-between; margin-bottom: var(--cr-space-4); }
     .cr-result-heading h2 { min-width: 0; }
 </style>

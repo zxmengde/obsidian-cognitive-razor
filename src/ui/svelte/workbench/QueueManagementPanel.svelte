@@ -61,7 +61,10 @@
 
 <details class="cr-queue-management" bind:open>
     <summary>{open ? t.workbench.product.doneManage : t.workbench.product.manage}</summary>
-    <p class="cr-queue-overall">{ctx.i18n.format('workbench.product.needsHandling', { count: status.failed + status.interrupted })}</p>
+    {#if stateFilter !== 'all' || stageFilter !== 'all'}
+        <!-- 筛选会藏起待处理任务，这里保留总数；未筛选时列表上方已有同样的提示。 -->
+        <p class="cr-section-hint">{ctx.i18n.format('workbench.product.needsHandling', { count: status.failed + status.interrupted })}</p>
+    {/if}
     <div class="cr-queue-toolbar">
         <label class="cr-queue-select-label">
             <span>{t.workbench.queueStatus.filterState}</span>
@@ -131,15 +134,14 @@
 <style>
     .cr-queue-management > summary { position: absolute; right: 0; top: 1px; list-style: none; color: var(--cr-text-muted); font-size: var(--cr-font-xs); cursor: pointer; }
     .cr-queue-management > summary::-webkit-details-marker { display: none; }
-    .cr-queue-management[open] { margin-bottom: 24px; padding-bottom: 16px; border-bottom: 1px solid var(--cr-border); }
-    .cr-queue-management[open] > div { margin-top: 12px; }
-    .cr-queue-overall { color: var(--cr-text-muted); font-size: var(--cr-font-xs); }
-    .cr-queue-toolbar { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); align-items: center; gap: 8px; min-width: 0; }
-    .cr-queue-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-    .cr-queue-history-tools { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 8px; min-width: 0; }
+    .cr-queue-management[open] { margin-bottom: var(--cr-space-5); padding-bottom: var(--cr-space-4); border-bottom: 1px solid var(--cr-border); }
+    .cr-queue-management[open] > div { margin-top: var(--cr-space-3); }
+    .cr-queue-toolbar { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); align-items: center; gap: var(--cr-space-2); min-width: 0; }
+    .cr-queue-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--cr-space-2); }
+    .cr-queue-history-tools { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: var(--cr-space-2); min-width: 0; }
     .cr-queue-history-tools :global(button) { height: auto; min-height: 32px; box-shadow: none; }
-    .cr-queue-select-label { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; gap: 4px; min-width: 0; color: var(--cr-text-muted); font-size: var(--cr-font-xs); }
+    .cr-queue-select-label { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; gap: var(--cr-space-1); min-width: 0; color: var(--cr-text-muted); font-size: var(--cr-font-xs); }
     .cr-queue-select-label select { width: 100%; min-width: 0; min-height: 28px; max-width: 100%; box-sizing: border-box; }
-    .cr-queue-select-all { display: inline-flex; align-items: center; gap: 4px; min-width: 0; color: var(--cr-text-muted); font-size: var(--cr-font-xs); }
+    .cr-queue-select-all { display: inline-flex; align-items: center; gap: var(--cr-space-1); min-width: 0; color: var(--cr-text-muted); font-size: var(--cr-font-xs); }
     .cr-queue-select-all input { flex-shrink: 0; }
 </style>

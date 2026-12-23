@@ -678,7 +678,7 @@ describe("approved settings information architecture", () => {
       await h.settle();
       expect(document.activeElement).toBe(outside);
     } finally {
-      h.bundle.intent.clearSettingsSection();
+      h.bundle.intent.takeSettingsSection();
       outside.remove();
     }
   });

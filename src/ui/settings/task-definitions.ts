@@ -1,5 +1,5 @@
 import type { SettingDefinition, SettingDefinitionPage, TextComponent } from "obsidian";
-import { SERVICE_TIERS, type ModelCapabilities, type PluginSettings, type ServiceTier, type TaskModelConfig, type TaskType } from "../../types";
+import type { ModelCapabilities, PluginSettings, TaskModelConfig, TaskType } from "../../types";
 import { taskSettingsSummary } from "../settings-summaries";
 import { toProviderProbeReadModel } from "../provider-probe-result";
 import { resolveParameterValue, resolveParameterWrite, storedParameterMode, type TaskParameterMode } from "../task-model-parameters";
@@ -241,16 +241,8 @@ export function buildTaskPage(
       draftOf().pendingSetKeys = [...new Set([...draftOf().pendingSetKeys, key])];
       return;
     }
-    if (key === "reasoning_effort" || key === "thinkingLevel") {
-      taskState.clearParameter(taskType, key);
-      writeParameter(key, value);
-      return;
-    }
-    if (key === "serviceTier") {
-      if (!SERVICE_TIERS.includes(value as ServiceTier)) {
-        draftOf().parameterErrors[key] = text("valueRequired");
-        return;
-      }
+    // 服务档位来自下拉选项，取值不会越界；设置保存时还会再校验一次。
+    if (key === "reasoning_effort" || key === "thinkingLevel" || key === "serviceTier") {
       taskState.clearParameter(taskType, key);
       writeParameter(key, value);
       return;
@@ -314,9 +306,7 @@ export function buildTaskPage(
         setting.addDropdown((dropdown) => {
           dropdown
             .addOption("", text("enterValue"))
-            .addOption("standard", t("taskModels.fields.serviceTierStandard"))
-            .addOption("flex", t("taskModels.fields.serviceTierFlex"))
-            .addOption("priority", t("taskModels.fields.serviceTierPriority"))
+            .addOptions(i18n.messages.taskModels.fields.serviceTiers)
             .setValue(parameterValue(key))
             .onChange((value) => handleParameterChange(key, value));
           dropdown.selectEl.id = id;

@@ -118,6 +118,6 @@
     .cr-maintenance-list { margin: var(--cr-space-2) 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--cr-space-1); }
     .cr-missing-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--cr-space-2); align-items: center; }
     .cr-missing-item__name { color: var(--cr-text-normal); }
-    .cr-missing-item__meta { grid-row: 2; color: var(--cr-text-faint); font-size: var(--cr-font-xs); }
+    .cr-missing-item__meta { grid-row: 2; color: var(--cr-text-muted); font-size: var(--cr-font-xs); }
     .cr-missing-item :global(button) { grid-row: 1 / span 2; grid-column: 2; }
 </style>

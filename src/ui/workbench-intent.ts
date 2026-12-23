@@ -1,3 +1,5 @@
+import { createIntentChannel } from "./intent-channel";
+
 /**
  * Cross-entry-point intents for the workbench view.
  *
@@ -8,43 +10,8 @@
  */
 export type WorkbenchPanelIntent = "expand";
 
-interface IntentChannel<T> {
-  request(value: T): void;
-  take(): T | undefined;
-  subscribe(listener: (value: T) => void): () => void;
-  clear(): void;
-}
-
-function createChannel<T>(): IntentChannel<T> {
-  let pending: T | undefined;
-  const listeners = new Set<(value: T) => void>();
-  return {
-    request(value) {
-      if (listeners.size > 0) {
-        for (const listener of listeners) listener(value);
-        return;
-      }
-      pending = value;
-    },
-    take() {
-      const value = pending;
-      pending = undefined;
-      return value;
-    },
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    clear() {
-      pending = undefined;
-    },
-  };
-}
-
-const panelChannel = createChannel<WorkbenchPanelIntent>();
-const focusChannel = createChannel<true>();
+const panelChannel = createIntentChannel<WorkbenchPanelIntent>();
+const focusChannel = createIntentChannel<true>();
 
 export function requestWorkbenchPanel(panel: WorkbenchPanelIntent): void {
   panelChannel.request(panel);
@@ -58,10 +25,6 @@ export function takeWorkbenchPanel(): WorkbenchPanelIntent | undefined {
 /** Live delivery for an already mounted view; returns the unsubscribe handle. */
 export function onWorkbenchPanel(listener: (panel: WorkbenchPanelIntent) => void): () => void {
   return panelChannel.subscribe(listener);
-}
-
-export function clearWorkbenchPanel(): void {
-  panelChannel.clear();
 }
 
 /** Asks the view to focus the concept input; used only by explicit open actions. */

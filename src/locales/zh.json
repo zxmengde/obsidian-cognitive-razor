@@ -23,9 +23,6 @@
     "password": {
       "show": "显示密码",
       "hide": "隐藏密码"
-    },
-    "units": {
-      "seconds": "秒"
     }
   },
   "commands": {
@@ -110,7 +107,6 @@
       "impactLinkCount": "共 {count} 处链接",
       "impactAmbiguous": "跳过的歧义链接",
       "impactBackup": "备份并重置只保存插件设置和运行数据，不包含笔记正文；合并前请自行备份涉及的两篇笔记。这一步只核对范围，不写入文件。",
-      "files": "个文件",
       "skipped": "跳过的歧义链接",
       "ariaLabel": "{nameA} 与 {nameB}，相似度 {percent}%",
       "openNoteAria": "打开 {name}",
@@ -191,7 +187,7 @@
       }
     },
     "notifications": {
-      "indexingFailed": "「{noteTitle}」已生成，但自动向量化未完成。请到设置 → 维护与备份 → 扫描缺失向量，为该笔记生成向量（可能产生 API 费用）。",
+      "indexingFailed": "「{noteTitle}」已保存，但自动向量化未完成。请到设置 → 维护与备份 → 扫描缺失向量，为该笔记生成向量（可能产生 API 费用）。",
       "openMarkdownFirst": "请先打开一个 Markdown 笔记",
       "dismissFailed": "忽略失败",
       "dismissSuccess": "已忽略重复对",
@@ -239,7 +235,6 @@
       "unknown": "请求结果未知",
       "confirmLast": "先确认上次请求是否完成",
       "unknownHint": "服务未返回完整结果。请先查看服务端请求或账单记录，避免重复处理或计费。",
-      "technicalDetails": "技术详情",
       "resend": "重新发送…",
       "similarNotes": "相似笔记",
       "noSimilar": "暂无待确认项",
@@ -320,15 +315,7 @@
     "startedWithFailures": "已启动 {started} 个任务，{failed} 个未能启动"
   },
   "settings": {
-    "title": "Cognitive Razor 设置",
-    "tabs": {
-      "providers": "AI 与模型",
-      "workflow": "笔记与卡片",
-      "backup": "维护与备份"
-    },
     "save": {
-      "saving": "保存中…",
-      "saved": "已保存",
       "failed": "保存失败，此次更改尚未写入磁盘",
       "retry": "重试",
       "reapply": "其他设置已更新；原操作仍未完成，请重新执行原操作。"
@@ -342,8 +329,6 @@
       "desc": "同时执行的最大任务数"
     },
     "provider": {
-      "apiKeyConfigured": "已配置",
-      "defaultProvider": "默认服务",
       "testConnection": "测试连接",
       "probe": {
         "outcome": {
@@ -440,13 +425,12 @@
         "streamingTransportDesc": "默认 Node 保留原行为。Renderer fetch 受宿主 CORS、权限及服务兼容性限制，单次请求不自动重试，总时限沿用上方网络超时设置。发送前固定通道；失败不会换通道重发。仅在需要时选择，下次请求生效。",
         "streamingKeepaliveDesc": "通过流式传输保持长响应连接；不会减少模型生成时间。插件仍等待完整输出后一次性处理，任务总超时仍可能先终止；端点不兼容时直接报错，不会改发非流式请求",
         "providerMaxAttempts": "每阶段最大尝试次数",
-        "providerMaxAttemptsDesc": "每个明确可重试的网络阶段最多尝试 1-3 次；502/503/504 和连接中断始终不自动重发，以免长请求重复计费。多阶段任务仍可能发出多次请求"
+        "providerMaxAttemptsDesc": "每个明确可重试的网络阶段最多尝试 1-3 次；上游明确表示过载时等待 5 秒、10 秒后重试；其他 502/503/504 和连接中断不自动重发，以免长请求重复计费。多阶段任务仍可能发出多次请求"
       }
     },
     "taskDetails": {
       "defaultProvider": "使用默认服务",
       "default": "默认",
-      "independent": "独立设置",
       "defaultConfig": "沿用默认配置",
       "customConfig": "单独设置",
       "providerMissing": "未选择服务",
@@ -500,9 +484,6 @@
       "resolvedOnly": "仅为解析值；服务或模型未就绪"
     },
     "redesign": {
-      "maintenanceDesc": "先检查，再决定是否修复。每个操作作用清楚。",
-      "defaultMissing": "已有可用服务，但尚未选择默认服务。请在上方选择；沿用默认的任务当前无法运行。",
-      "expand": "展开",
       "tasks": {
         "define": "定义",
         "tag": "标记",
@@ -512,16 +493,12 @@
         "cards": "记忆卡片",
         "index": "语义索引"
       },
-      "independent": "独立配置",
       "customized": "单独设置",
       "inherited": "沿用默认",
       "unconfigured": "未配置完整",
       "disabled": "服务已禁用",
       "protocolDisabled": "所需接口已禁用",
-      "collapse": "收起",
       "chat": "聊天",
-      "embedding": "嵌入",
-      "testing": "测试中…",
       "testOutcomes": {
         "success": "通过",
         "partial": "部分通过",
@@ -529,8 +506,6 @@
         "uncertain": "结果未知"
       },
       "test": "测试…",
-      "runTest": "开始测试",
-      "testUsingProvider": "按此服务测试任务",
       "autoVerifyCost": "创建笔记后自动核查，会额外调用核查模型。",
       "indexChangeWarning": "更改嵌入服务、模型或维度会使已有向量失效；重新生成会调用嵌入 API。",
       "indexChecks": "索引检查",
@@ -544,7 +519,6 @@
       "rebuildCancellation": "扫描、生成向量阶段可取消；提交与刷新重复项阶段不可取消。部分完成与失败结果分别保留。",
       "execution": "执行与诊断",
       "settingsBackup": "设置备份",
-      "dangerZone": "危险操作",
       "resetScope": "先备份插件设置和运行数据，再清空设置、队列、工作流、向量和重复项状态。Markdown 笔记会保留，但正文和卡片不在备份中，不能通过此备份回滚。",
       "resetRecoveryTitle": "备份范围与恢复说明",
       "resetBackupLocation": "重置备份位于插件目录的 data/backups/reset-*。settings.json 可能包含 API Key，请勿分享；普通设置导出的 JSON 不包含 API Key。",
@@ -555,7 +529,6 @@
       "chatRequiredForTaskTest": "此服务未启用聊天接口，无法测试聊天任务；仍可测试嵌入接口。"
     },
     "displayPreferences": {
-      "title": "显示偏好",
       "report": "核查报告呈现",
       "reportDesc": "仅影响以后生成的报告，不改写历史笔记，也不增加模型调用。",
       "expanded": "普通章节（展开）",
@@ -572,9 +545,6 @@
       "reset": "恢复这三项显示偏好的默认值"
     },
     "product": {
-      "daily": "日常默认",
-      "taskModels": "任务使用的模型",
-      "connections": "服务",
       "sharedDefaults": "服务通用默认值（高级）",
       "sharedHint": "这里修改服务的通用默认值，会影响所有沿用它的任务；任务页只改变本任务覆盖。",
       "modelDefaults": "模型与能力默认值",
@@ -584,23 +554,18 @@
       "modelRequired": "指定模型不能为空；如需继承，请选择“沿用服务模型”。",
       "taskProbe": "测试实际任务配置",
       "taskProbeHint": "使用此任务实际解析的服务、模型与参数；会调用 API。连接测试不代表此任务已验证。",
-      "generation": "生成与检索",
       "expand": "展开",
-      "collapse": "收起",
       "testedScope": "本次测试范围",
       "connectionScope": "服务连接",
       "requestedDimension": "请求维度",
       "actualDimension": "返回维度",
       "automatic": "自动",
-      "provider": "服务",
       "model": "模型",
       "temporaryProvider": "临时使用此服务测试参数",
       "temporaryProviderHint": "仅本次强制使用此服务和所选任务参数测试，不改变保存的任务配置；可能调用聊天及嵌入 API。实际任务测试请在该任务设置页执行。",
       "autoVerify": "创建后自动核查",
       "semanticIndex": "语义索引",
-      "relatedNotes": "发现相似笔记",
-      "enabled": "开启",
-      "disabled": "关闭"
+      "relatedNotes": "发现相似笔记"
     },
     "locations": {
       "title": "保存位置",
@@ -624,7 +589,6 @@
       "invalid": "请输入有效的 Vault 相对目录，不允许绝对路径或 ..",
       "saveFailed": "保存位置失败，原配置保留；请重试。",
       "previewHint": "确认后只保存这七项设置，不移动或改写任何笔记。",
-      "unchanged": "保持不变",
       "editHint": "先修改草稿，再预览全部路径，最后确认保存。",
       "exampleNote": "笔记",
       "outside": "不在卡片来源范围",
@@ -761,16 +725,8 @@
     "entity": "实体",
     "mechanism": "机制"
   },
-  "crTypeDirectories": {
-    "domain": "知识领域的存储目录。默认: 1-领域，支持相对路径如 CR/1-领域",
-    "issue": "问题议题的存储目录。默认: 2-议题，支持相对路径如 CR/2-议题",
-    "theory": "理论学说的存储目录。默认: 3-理论，支持相对路径如 CR/3-理论",
-    "entity": "实体对象的存储目录。默认: 4-实体，支持相对路径如 CR/4-实体",
-    "mechanism": "机制原理的存储目录。默认: 5-机制，支持相对路径如 CR/5-机制"
-  },
   "taskModels": {
     "reset": "重置",
-    "isDefault": "默认值",
     "fields": {
       "provider": "服务",
       "providerUnavailable": "当前不可用",
@@ -786,9 +742,11 @@
       "serviceTier": "服务档位",
       "serviceTierDesc": "可选的计费与调度档位（Gemini 发送 serviceTier，OpenAI 发送 service_tier）。选择弹性（flex）可省约 50% 费用，但排队通常需 1–15 分钟且高峰更易限流，建议配合将超时调至 1200–1800 秒。",
       "serviceTierDefault": "默认（不发送）",
-      "serviceTierStandard": "标准 (standard)",
-      "serviceTierFlex": "弹性省 50% (flex)",
-      "serviceTierPriority": "优先 (priority)",
+      "serviceTiers": {
+        "standard": "标准 (standard)",
+        "flex": "弹性省 50% (flex)",
+        "priority": "优先 (priority)"
+      },
       "longTaskReasoningWarning": "Write/Verify 属于长任务；高及以上推理强度可能显著增加耗时、上游 5xx 和费用。建议先使用“低”。",
       "embeddingDimension": "嵌入维度",
       "embeddingDimensionDesc": "可选的嵌入向量维度；留空时不发送 dimensions 参数。",
@@ -807,36 +765,6 @@
       "responseContinuation": "Responses 续传",
       "promptCachingDesc": "控制本插件发送的缓存参数，不代表关闭服务端自动缓存。实际命中以提供商返回的缓存 token 为准；中转是否支持及如何计费需另行确认。",
       "promptCachingDisabled": "未启用插件缓存优化"
-    },
-    "tasks": {
-      "define": {
-        "name": "Define (定义)",
-        "desc": "分析和定义概念的核心含义"
-      },
-      "tag": {
-        "name": "Tag (标记)",
-        "desc": "标记和分类概念"
-      },
-      "write": {
-        "name": "Write (撰写)",
-        "desc": "撰写和扩展概念内容"
-      },
-      "index": {
-        "name": "Index (索引)",
-        "desc": "生成语义向量并建立索引"
-      },
-      "verify": {
-        "name": "Verify (校验)",
-        "desc": "验证和检查概念质量"
-      },
-      "merge": {
-        "name": "Merge (合并)",
-        "desc": "生成重复笔记的可编辑合并草稿"
-      },
-      "cards": {
-        "name": "Cards (记忆卡片)",
-        "desc": "默认沿用聊天服务和模型，也可单独覆盖；按知识密度生成，仍受模型上下文、输出 token 和任务超时限制"
-      }
     },
     "reasoningEffortOptions": {
       "none": "关闭推理",

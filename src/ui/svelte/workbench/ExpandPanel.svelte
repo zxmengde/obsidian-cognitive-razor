@@ -285,7 +285,7 @@
                 <span>{t.expand.stats.total}: {stats.total}</span>
                 <span class="cr-expand-stat-creatable">{t.expand.stats.creatable}: {stats.creatable}</span>
                 {#if stats.existing > 0}
-                    <span class="cr-expand-stat-existing">{t.expand.stats.existing}: {stats.existing}</span>
+                    <span>{t.expand.stats.existing}: {stats.existing}</span>
                 {/if}
                 {#if stats.invalid > 0}
                     <span class="cr-expand-stat-invalid">{t.expand.stats.invalid}: {stats.invalid}</span>
@@ -303,6 +303,7 @@
                 <TypeTable
                     concept={abstractPreview.preview}
                     types={[abstractPreview.type]}
+                    disabled={submitting}
                     oncreate={handleConfirmAbstract}
                 />
                 <Button variant="ghost" size="sm" disabled={submitting} onclick={cancelAbstractPreview}>
@@ -312,16 +313,16 @@
         {:else}
         <!-- 全选/全不选 -->
         <div class="cr-expand-select-bar">
-            <Button variant="ghost" size="sm" onclick={selectAll} disabled={allSelected}>
+            <Button variant="ghost" size="sm" onclick={selectAll} disabled={submitting || allSelected}>
                 {t.expand.selectAll}
             </Button>
-            <Button variant="ghost" size="sm" onclick={deselectAll} disabled={!hasSelection}>
+            <Button variant="ghost" size="sm" onclick={deselectAll} disabled={submitting || !hasSelection}>
                 {t.expand.deselectAll}
             </Button>
         </div>
 
         <!-- 候选列表 -->
-        <div class="cr-expand-list" role="list">
+        <ul class="cr-expand-list">
             {#each plan.candidates as candidate, index (index)}
                 {@const isHierarchical = plan.mode === 'hierarchical'}
                 {@const hCandidate = isHierarchical ? candidate as HierarchicalCandidate : null}
@@ -329,11 +330,7 @@
                 {@const isQueued = !isHierarchical && (candidate as AbstractCandidate).status === 'queued'}
                 {@const isChecked = selected.has(index)}
 
-                <label
-                    class="cr-expand-item"
-                    class:cr-expand-item--disabled={!isCreatable}
-                    role="listitem"
-                >
+                <li><label class="cr-expand-item" class:cr-expand-item--disabled={!isCreatable || isQueued}>
                     <input
                         type="checkbox"
                         checked={isChecked}
@@ -359,9 +356,9 @@
                             {Math.round((candidate as AbstractCandidate).similarity * 100)}%
                         </span>
                     {/if}
-                </label>
+                </label></li>
             {/each}
-        </div>
+        </ul>
 
         <!-- 操作按钮 -->
         <div class="cr-expand-actions">
@@ -424,13 +421,13 @@
 
     .cr-expand-stats {
         display: flex;
-        gap: var(--cr-space-3);
+        flex-wrap: wrap;
+        gap: var(--cr-space-1) var(--cr-space-3);
         font-size: var(--cr-font-sm);
         color: var(--cr-text-muted);
     }
 
-    .cr-expand-stat-creatable { color: var(--cr-status-success); }
-    .cr-expand-stat-existing { color: var(--cr-text-muted); }
+    .cr-expand-stat-creatable { color: var(--cr-text-success); }
     .cr-expand-stat-invalid { color: var(--cr-text-error); }
 
     .cr-expand-hint {
@@ -447,6 +444,10 @@
     }
     .cr-expand-list {
         max-height: 240px;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+        overscroll-behavior: contain;
         overflow-y: auto;
         display: flex;
         flex-direction: column;
@@ -463,25 +464,26 @@
         font-size: var(--cr-font-sm);
     }
 
-    .cr-expand-item:hover {
+    .cr-expand-item:not(.cr-expand-item--disabled):hover {
         background: var(--cr-bg-hover);
     }
 
     .cr-expand-item--disabled {
-        opacity: 0.5;
         cursor: default;
     }
 
+    /* 只淡化名称，旁边的原因标签保持可读。 */
+    .cr-expand-item--disabled .cr-expand-item-name { color: var(--cr-text-muted); }
+
     .cr-expand-item-name {
         flex: 1;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        min-width: 0;
+        overflow-wrap: anywhere;
     }
 
     .cr-expand-badge {
-        font-size: 11px;
-        padding: 1px 6px;
+        font-size: var(--cr-font-xs);
+        padding: 0 var(--cr-space-1h);
         border-radius: var(--cr-radius-sm);
         white-space: nowrap;
     }
@@ -492,12 +494,12 @@
     }
 
     .cr-expand-badge--invalid {
-        background: color-mix(in srgb, var(--cr-status-error) 15%, transparent);
+        background: var(--cr-overlay-error-10);
         color: var(--cr-text-error);
     }
 
     .cr-expand-similarity {
-        font-size: 11px;
+        font-size: var(--cr-font-xs);
         color: var(--cr-text-muted);
         white-space: nowrap;
     }

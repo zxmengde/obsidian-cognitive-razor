@@ -5,7 +5,6 @@
     let {
         titleId,
         wide = false,
-        hostLevel = false,
         footer,
         dismissible = true,
         oncancel,
@@ -14,7 +13,6 @@
     }: {
         titleId: string;
         wide?: boolean;
-        hostLevel?: boolean;
         footer?: Snippet;
         dismissible?: boolean;
         oncancel: () => void;
@@ -26,7 +24,6 @@
     // Escape pane containment (container-type/transform/overflow) while staying
     // in the owning Obsidian window. Svelte retains component context/events.
     function portal(node: HTMLDivElement) {
-        if (!hostLevel) return;
         node.ownerDocument.body.appendChild(node);
         return { destroy() { node.remove(); } };
     }

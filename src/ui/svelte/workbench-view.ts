@@ -72,7 +72,7 @@ export class WorkbenchView extends ItemView {
       ).message;
       const panel = container.createEl("div", { cls: "cr-error" });
       panel.createEl("p", { text: message });
-      const retry = panel.createEl("button", { text: i18n.messages.workbench.queueStatus.retry });
+      const retry = panel.createEl("button", { cls: "cr-btn-secondary", text: i18n.messages.workbench.queueStatus.retry });
       retry.addEventListener("click", () => { void this.onOpen(); });
     }
   }

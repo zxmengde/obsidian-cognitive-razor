@@ -4,7 +4,6 @@ import { generateFrontmatter, generateMarkdownContent } from "./../core/frontmat
 import { CommandDispatcher } from "./command-dispatcher";
 import { COMMAND_IDS } from "./command-utils";
 import {
-  clearWorkbenchPanel,
   onWorkbenchPanel,
   requestWorkbenchPanel,
   takeWorkbenchFocus,
@@ -50,7 +49,7 @@ function harness(options: { content?: string; activeFile?: unknown } = {}) {
 
 describe("command registration", () => {
   beforeEach(() => {
-    clearWorkbenchPanel();
+    takeWorkbenchPanel();
     takeWorkbenchFocus();
   });
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { err, ok } from "../types";
 import type { ProviderConfig } from "../types";
-import { publicProviderEndpoint, toProviderProbeReadModel } from "./provider-probe-result";
+import { toProviderProbeReadModel } from "./provider-probe-result";
 
 const config: ProviderConfig = {
     apiKey: "key",
@@ -14,12 +14,6 @@ const config: ProviderConfig = {
 };
 
 describe("provider probe read model", () => {
-  it('does not expose URL credentials, query names or query values in read-only summaries', () => {
-    const raw = 'https://user:secret@provider.test/v1?tenant=private&token=sensitive#private';
-    expect(publicProviderEndpoint(raw)).toBe('https://provider.test/v1');
-    expect(publicProviderEndpoint('not a URL token=sensitive')).toBe('—');
-    expect(raw).toContain('sensitive');
-  });
   it('reports index-only scope and preserves its captured target on failure', () => {
     const target = { scope: 'index' as const, providerId: 'effective', model: 'override-embed', requestedDimensions: 256 };
     expect(toProviderProbeReadModel(ok({ chat: false, embedding: true, embeddingProbe: { model: 'override-embed', requestedDimensions: 256, actualDimensions: 256 } }), config, target)).toEqual({

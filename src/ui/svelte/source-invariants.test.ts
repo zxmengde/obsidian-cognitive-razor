@@ -285,7 +285,7 @@ describe("current UI architecture", () => {
           ? (value as Record<string, unknown>)[part]
           : undefined
       ), locale);
-    // Template keys such as `settings.tabs.${tab}` cannot be resolved here and
+    // Template keys such as `crTypes.${type}` cannot be resolved here and
     // are intentionally skipped: the closing quote must follow the literal.
     const pattern = /(?:\bi18n\.t|\bt|\.t|i18n\.format)\(\s*["'`]([A-Za-z0-9_.]+)["'`]/g;
     const missing: string[] = [];
@@ -313,8 +313,7 @@ describe("current UI architecture", () => {
       ), locale);
     const families: Array<[string, readonly string[]]> = [
       ["crTypes", CR_TYPES],
-      ["crTypeDirectories", CR_TYPES],
-      ["settings.tabs", ["providers", "workflow", "backup"]],
+      ["settings.redesign.tasks", TASK_TYPES],
       ["settings.provider.probe.outcome", ["success", "partial", "failed", "uncertain"]],
       ["settings.provider.probe.status", ["available", "unavailable", "disabled"]],
       ["settings.advanced.semanticIndexing.rebuildPhases", ["scanning", "embedding", "committing", "duplicates"]],
@@ -328,13 +327,6 @@ describe("current UI architecture", () => {
           ? (node as Record<string, unknown>)[value]
           : undefined;
         if (typeof entry !== "string") missing.push(`${prefix}.${value}`);
-      }
-    }
-    for (const taskType of TASK_TYPES) {
-      for (const field of ["name", "desc"]) {
-        if (typeof resolveKey(`taskModels.tasks.${taskType}.${field}`) !== "string") {
-          missing.push(`taskModels.tasks.${taskType}.${field}`);
-        }
       }
     }
 

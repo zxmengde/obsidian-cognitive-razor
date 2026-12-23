@@ -77,8 +77,9 @@
 
     .cr-dup-item__names {
         display: flex;
+        flex-wrap: wrap;
         align-items: baseline;
-        gap: var(--cr-space-1);
+        gap: 0 var(--cr-space-1);
         min-width: 0;
         font-size: var(--cr-font-sm);
         color: var(--cr-text-normal);
@@ -86,14 +87,12 @@
 
     .cr-dup-item__name {
         min-width: 0;
-        overflow: hidden;
-        white-space: nowrap;
-        text-overflow: ellipsis;
+        overflow-wrap: anywhere;
     }
 
     .cr-dup-item__vs {
         flex-shrink: 0;
-        color: var(--cr-text-faint);
+        color: var(--cr-text-muted);
     }
 
     .cr-dup-item__row {

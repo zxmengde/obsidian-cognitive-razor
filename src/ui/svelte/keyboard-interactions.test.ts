@@ -248,8 +248,8 @@ describe("keyboard interaction safety", () => {
     } });
     try {
       ui.flushSync();
-      await vi.waitFor(() => expect(popout.activeElement).toBe(target.querySelector("button")));
-      const buttons = target.querySelectorAll("button");
+      await vi.waitFor(() => expect(popout.activeElement).toBe(popout.querySelector('[role="dialog"] button')));
+      const buttons = popout.querySelectorAll<HTMLButtonElement>('[role="dialog"] button');
       buttons[1].focus();
       const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
       buttons[1].dispatchEvent(tab);
@@ -277,7 +277,7 @@ describe("keyboard interaction safety", () => {
     } });
     try {
       ui.flushSync();
-      const button = target.querySelectorAll("button")[buttonIndex];
+      const button = document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')[buttonIndex];
       button.focus();
       const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
       button.dispatchEvent(event);

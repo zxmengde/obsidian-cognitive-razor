@@ -176,8 +176,10 @@
   async function cancelGeneration(): Promise<void> {
     const task = workflowId ? ctx.application.queue.getSnapshot().tasks.find(item => item.workflowId === workflowId) : undefined;
     if (!task) return;
-    const result = await ctx.application.queue.cancel(task.id);
-    if (!result.ok && !disposed) feedback = toSafeErrorFeedback(result.error, d.generationFailed);
+    try {
+      const result = await ctx.application.queue.cancel(task.id);
+      if (!result.ok && !disposed) feedback = toSafeErrorFeedback(result.error, d.generationFailed);
+    } catch (error) { if (!disposed) feedback = toSafeErrorFeedback(error, d.generationFailed); }
   }
 
   function openNote(cruid: string): void {
@@ -203,7 +205,7 @@
   }
 </script>
 
-<ModalShell {titleId} wide={true} hostLevel={true} dismissible={!confirming} oncancel={onclose}>
+<ModalShell {titleId} wide dismissible={!confirming} oncancel={onclose}>
   {#snippet footer()}
     <div class="cr-merge-footer">
       {#if preview}
@@ -326,10 +328,10 @@
   .cr-merge-choice { display: flex; flex-direction: column; margin: 0 0 var(--cr-space-4); border-top: 1px solid var(--cr-border); }
   .cr-merge-option { display: flex; align-items: center; gap: var(--cr-space-2); padding: var(--cr-space-2) 0; border-bottom: 1px solid var(--cr-border); }
   .cr-merge-option label { flex: 1; min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--cr-space-2); margin: 0; cursor: pointer; }
-  .cr-merge-option input { grid-row: span 2; margin: 3px 0 0; }
+  .cr-merge-option input { grid-row: span 2; align-self: start; margin: 3px 0 0; }
   .cr-merge-option__name { color: var(--cr-text-normal); font-size: var(--cr-font-base); overflow-wrap: anywhere; }
   .is-selected .cr-merge-option__name { font-weight: 600; }
-  .cr-merge-option__path { color: var(--cr-text-faint); font-size: var(--cr-font-xs); overflow-wrap: anywhere; }
+  .cr-merge-option__path { color: var(--cr-text-muted); font-size: var(--cr-font-xs); overflow-wrap: anywhere; }
   .cr-merge-impact dl { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); gap: var(--cr-space-1) var(--cr-space-3); margin: 0; font-size: var(--cr-font-sm); }
   .cr-merge-impact dt { color: var(--cr-text-muted); }
   .cr-merge-impact dd { margin: 0; color: var(--cr-text-normal); overflow-wrap: anywhere; }
@@ -341,7 +343,7 @@
   .cr-merge-generating__state { color: var(--cr-text-normal); font-size: var(--cr-font-base); }
   .cr-merge-conflicts { margin: 0 0 var(--cr-space-4); padding-left: var(--cr-space-3); border-left: 2px solid var(--cr-status-warning); }
   .cr-merge-conflicts ul { margin: 0; padding-left: var(--cr-space-4); color: var(--cr-text-normal); font-size: var(--cr-font-sm); line-height: var(--cr-line-height-body); }
-  .cr-merge-review { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--cr-space-6); align-items: start; }
+  .cr-merge-review { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: var(--cr-space-6); align-items: start; }
   .cr-merge-draft { min-width: 0; }
   .cr-merge-source { min-width: 0; display: flex; flex-direction: column; gap: var(--cr-space-2); }
   .cr-merge-source__tabs { display: flex; gap: var(--cr-space-4); border-bottom: 1px solid var(--cr-border); }

@@ -47,6 +47,3 @@ export function locationChanges(before: LocationSettings, after: LocationSetting
         ...(['cardsSourceRoot', 'cardsTargetRoot'] as const).map(key => ({ key, before: before[key], after: after[key] })),
     ];
 }
-export function locationFingerprint(settings: LocationSettings): string {
-    return JSON.stringify(locationChanges(settings, settings).map(({ key, before }) => [key, before]));
-}

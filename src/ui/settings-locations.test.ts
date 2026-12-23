@@ -4,7 +4,7 @@ import { captureCardInput } from '../core/card-generation';
 import { generateFrontmatter, generateMarkdownContent } from '../core/frontmatter-utils';
 import { generateFilePath } from '../core/naming-utils';
 import { CR_TYPES } from '../types';
-import { locationCandidate, locationChanges, locationDraft, locationFingerprint, unifiedLocationDraft } from './settings-locations';
+import { locationCandidate, locationChanges, locationDraft, unifiedLocationDraft } from './settings-locations';
 
 describe('single-authority locations', () => {
     it('connects all five new default note locations to the cards source', () => {
@@ -33,7 +33,6 @@ describe('single-authority locations', () => {
         expect(locationChanges(custom, candidate)).toHaveLength(7);
         expect(candidate.directoryScheme.domain).toBe('New/Knowledge/1-领域');
         expect(custom.directoryScheme.domain).toBe('A');
-        expect(locationFingerprint(custom)).not.toBe(locationFingerprint(candidate));
     });
     it.each(['', '../outside', '/absolute', 'C:/vault', 'A\\B', 'A//B', 'A/./B'])('refuses unsafe paths (%s)', path => {
         expect(locationCandidate({ ...locationDraft(DEFAULT_SETTINGS), knowledgeRoot: path })).toBeUndefined();

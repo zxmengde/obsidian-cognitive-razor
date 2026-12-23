@@ -3,8 +3,6 @@
 
   通过 Obsidian 内置的 setIcon API 渲染 Lucide SVG 图标。
   统一尺寸（16px/20px）和颜色继承。
-
-  @see UI/UX 优化计划 §5.1
 -->
 <script lang="ts">
     import { setIcon } from 'obsidian';
@@ -12,15 +10,12 @@
     let {
         name,
         size = 16,
-        ariaHidden = true,
         className = '',
     }: {
         /** Lucide 图标名称 */
         name: string;
         /** 图标尺寸（px） */
         size?: 16 | 20;
-        /** 是否对屏幕阅读器隐藏 */
-        ariaHidden?: boolean;
         /** 额外 CSS 类名 */
         className?: string;
     } = $props();
@@ -47,7 +42,7 @@
     bind:this={iconEl}
     class="cr-icon {className}"
     class:cr-icon--20={size === 20}
-    aria-hidden={ariaHidden ? 'true' : undefined}
+    aria-hidden="true"
 ></span>
 
 <style>

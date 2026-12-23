@@ -147,7 +147,7 @@
     });
 </script>
 
-<ModalShell {titleId} wide hostLevel dismissible={!applying} oncancel={handleCancel} onsubmit={() => void handleApply()}>
+<ModalShell {titleId} wide dismissible={!applying} oncancel={handleCancel} onsubmit={() => void handleApply()}>
     <div class="cr-vfix-head">
         <h2 id={titleId} class="cr-vfix-title">{title}</h2>
         {#if plan}
@@ -257,7 +257,7 @@
     .cr-vfix-item-head input { margin-top: 3px; flex-shrink: 0; }
     .cr-vfix-item-meta { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--cr-space-2); flex: 1; min-width: 0; }
     .cr-vfix-item-title { font-size: var(--cr-font-sm); font-weight: 500; color: var(--cr-text-normal); overflow-wrap: anywhere; }
-    .cr-vfix-badge { font-size: var(--cr-font-xs); padding: 1px 6px; border-radius: var(--cr-radius-sm); border: 1px solid var(--cr-border); color: var(--cr-text-muted); white-space: nowrap; }
+    .cr-vfix-badge { font-size: var(--cr-font-xs); padding: 0 var(--cr-space-1h); border-radius: var(--cr-radius-sm); border: 1px solid var(--cr-border); color: var(--cr-text-muted); white-space: nowrap; }
     .cr-vfix-badge.is-ready { color: var(--cr-text-normal); }
     .cr-vfix-reason { margin: 0; font-size: var(--cr-font-xs); color: var(--cr-text-muted); }
     .cr-vfix-diff { display: flex; flex-direction: column; gap: var(--cr-space-1); font-size: var(--cr-font-xs); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -265,5 +265,5 @@
     .cr-vfix-diff-add { display: flex; gap: var(--cr-space-1h); padding: var(--cr-space-1h) var(--cr-space-2); border-radius: var(--cr-radius-sm); background: var(--cr-overlay-success-10); color: var(--cr-text-normal); text-decoration: none; }
     .cr-vfix-diff-note { font-size: var(--cr-font-xs); color: var(--cr-text-muted); padding: var(--cr-space-half) var(--cr-space-2); }
     .cr-vfix-sign { font-weight: 700; flex-shrink: 0; user-select: none; }
-    .cr-vfix-footer { display: flex; justify-content: flex-end; align-items: center; gap: var(--cr-space-2); }
+    .cr-vfix-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--cr-space-2); }
 </style>

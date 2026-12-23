@@ -82,13 +82,13 @@ describe("queue user actions with synthetic application responses", () => {
       selectAll.click(); ui.flushSync();
       expect(target.querySelector<HTMLInputElement>('.cr-task-select')!.checked).toBe(false);
       clear.click(); ui.flushSync();
-      expect(target.querySelector('[role="dialog"]')?.textContent).toContain(f.labels.clearHistoryConfirmTitle);
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(f.labels.clearHistoryConfirmTitle);
       expect(f.queue.removeTerminal).not.toHaveBeenCalled();
-      target.querySelector<HTMLButtonElement>('[role="dialog"] .cr-btn-secondary')!.click(); ui.flushSync();
-      expect(target.querySelector('[role="dialog"]')).toBeNull();
+      document.querySelector<HTMLButtonElement>('[role="dialog"] .cr-btn-secondary')!.click(); ui.flushSync();
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
       expect(f.queue.removeTerminal).not.toHaveBeenCalled();
       clear.click(); ui.flushSync();
-      target.querySelector<HTMLButtonElement>('[role="dialog"] .cr-btn-danger')!.click();
+      document.querySelector<HTMLButtonElement>('[role="dialog"] .cr-btn-danger')!.click();
       await vi.waitFor(() => expect(f.queue.removeTerminal).toHaveBeenCalledOnce());
     } finally { await ui.unmount(instance); target.remove(); }
   });
@@ -139,8 +139,8 @@ describe("queue user actions with synthetic application responses", () => {
       const row = target.querySelectorAll('.cr-task-item')[2];
       row.querySelector<HTMLButtonElement>(`button[aria-label="${f.labels.retry}"]`)!.click(); ui.flushSync();
       expect(f.queue.retry).not.toHaveBeenCalled(); expect(f.queue.retryUncertain).not.toHaveBeenCalled();
-      target.querySelector<HTMLButtonElement>('[role="dialog"] .cr-btn-secondary')!.click(); ui.flushSync();
-      expect(target.querySelector('[role="dialog"]')).toBeNull();
+      document.querySelector<HTMLButtonElement>('[role="dialog"] .cr-btn-secondary')!.click(); ui.flushSync();
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
       expect(f.queue.retryUncertain).not.toHaveBeenCalled();
       target.querySelector<HTMLDetailsElement>('.cr-queue-management')!.querySelector('summary')!.click(); ui.flushSync();
       for (const input of Array.from(target.querySelectorAll<HTMLInputElement>('.cr-task-select'))) input.click();
@@ -290,7 +290,7 @@ describe("queue user actions with synthetic application responses", () => {
       retry.click(); ui.flushSync();
       expect(f.queue.retry).not.toHaveBeenCalled();
       expect(f.queue.retryUncertain).not.toHaveBeenCalled();
-      const confirm = target.querySelector<HTMLButtonElement>('[role="dialog"] .cr-btn-danger')!;
+      const confirm = document.querySelector<HTMLButtonElement>('[role="dialog"] .cr-btn-danger')!;
       confirm.click(); confirm.click(); ui.flushSync();
       expect(f.queue.retryUncertain).toHaveBeenCalledExactlyOnceWith('uncertain');
       expect(retry.disabled).toBe(true);

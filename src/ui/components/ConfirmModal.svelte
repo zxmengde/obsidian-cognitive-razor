@@ -3,7 +3,6 @@
 
   支持标题、消息、确认/取消按钮，以及 danger 模式。
   容器、焦点和键盘生命周期由 ModalShell 统一处理。
-
 -->
 <script lang="ts">
     import Button from './Button.svelte';
@@ -29,31 +28,20 @@
 
     /** 标题元素 ID（用于 aria-labelledby） */
     const titleId = `cr-confirm-title-${Math.random().toString(36).slice(2, 8)}`;
-
-    /** 确认操作 */
-    function handleConfirm() {
-        onconfirm();
-    }
-
-    /** 取消操作 */
-    function handleCancel() {
-        oncancel();
-    }
 </script>
 
-<ModalShell {titleId} oncancel={handleCancel}>
+<ModalShell {titleId} {oncancel}>
     <h3 id={titleId} class="cr-confirm-title">{title}</h3>
     <p class="cr-confirm-message">{message}</p>
     <div class="cr-confirm-actions">
-        <Button variant="secondary" onclick={handleCancel}>
+        <Button variant="secondary" onclick={oncancel}>
             {cancelLabel}
         </Button>
-        <Button variant={danger ? 'danger' : 'primary'} onclick={handleConfirm}>
+        <Button variant={danger ? 'danger' : 'primary'} onclick={onconfirm}>
             {confirmLabel}
         </Button>
     </div>
 </ModalShell>
-
 
 <style>
     /* 标题 */
