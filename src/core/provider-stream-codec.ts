@@ -76,6 +76,20 @@ function streamUncertain(message: string): Result<never> {
   return err("E206_PROVIDER_REQUEST_UNCERTAIN", `${message}，结果未知；不会自动重试`);
 }
 
+/** 流内错误代码的归类；未列出的代码按“流式请求明确失败”处理。 */
+const STREAM_ERROR_CODES: ReadonlyMap<string | undefined, string> = new Map([
+  ["invalid_request", "E205_PROVIDER_REQUEST_INVALID"],
+  ["invalid_request_error", "E205_PROVIDER_REQUEST_INVALID"],
+  ["authentication_error", "E203_INVALID_API_KEY"],
+  ["permission_error", "E209_PROVIDER_ACCESS_DENIED"],
+  ["rate_limit_error", "E202_RATE_LIMITED"],
+  ["server_error", "E204_PROVIDER_ERROR"],
+  ["service_unavailable", "E204_PROVIDER_ERROR"],
+  ["internal_error", "E204_PROVIDER_ERROR"],
+  ["overloaded_error", "E204_PROVIDER_ERROR"],
+  ["api_error", "E204_PROVIDER_ERROR"],
+]);
+
 function streamFailed(protocol: string, eventType: string, data: Record<string, unknown>): Result<never> {
   const response = asRecord(data.response);
   const error = asRecord(data.error) ?? asRecord(response?.error);
@@ -87,15 +101,7 @@ function streamFailed(protocol: string, eventType: string, data: Record<string, 
     ? normalizedCode
     : undefined;
   const suffix = providerCode ? `，上游代码 ${providerCode}` : "";
-  const errorCode = providerCode === "invalid_request" || providerCode === "invalid_request_error"
-    ? "E205_PROVIDER_REQUEST_INVALID"
-    : providerCode === "authentication_error" || providerCode === "permission_error"
-      ? "E203_INVALID_API_KEY"
-      : providerCode === "rate_limit_error"
-        ? "E202_RATE_LIMITED"
-        : providerCode === "server_error" || providerCode === "service_unavailable" || providerCode === "internal_error" || providerCode === "overloaded_error" || providerCode === "api_error"
-          ? "E204_PROVIDER_ERROR"
-          : "E208_PROVIDER_STREAM_FAILED";
+  const errorCode = STREAM_ERROR_CODES.get(providerCode) ?? "E208_PROVIDER_STREAM_FAILED";
   // E202/E204 are retryable via RetryHandler; only non-retryable codes promise no auto-retry.
   const retryNote = errorCode === "E204_PROVIDER_ERROR" || errorCode === "E202_RATE_LIMITED" ? "" : "；未自动重试";
   return err(

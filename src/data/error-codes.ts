@@ -75,7 +75,7 @@ export const ERROR_CODE_INFO = {
   E203_INVALID_API_KEY: {
     code: "E203_INVALID_API_KEY",
     name: "INVALID_API_KEY",
-    description: "API 密钥无效 (401/403)",
+    description: "API 密钥无效",
     category: "PROVIDER_AI",
     retryable: false,
     fixSuggestion: "请前往设置页面检查并更新 API Key。",
@@ -119,6 +119,14 @@ export const ERROR_CODE_INFO = {
     category: "PROVIDER_AI",
     retryable: false,
     fixSuggestion: "请查看上游错误代码和服务状态；确认后可从任务工作台手动重试。",
+  },
+  E209_PROVIDER_ACCESS_DENIED: {
+    code: "E209_PROVIDER_ACCESS_DENIED",
+    name: "PROVIDER_ACCESS_DENIED",
+    description: "服务拒绝访问 (403)：账户额度、消费上限或访问权限受限",
+    category: "PROVIDER_AI",
+    retryable: false,
+    fixSuggestion: "请到服务商控制台检查余额、消费上限、配额，以及该密钥能否使用所选模型；处理后再手动重试。",
   },
   E210_MODEL_OUTPUT_PARSE_FAILED: {
     code: "E210_MODEL_OUTPUT_PARSE_FAILED",

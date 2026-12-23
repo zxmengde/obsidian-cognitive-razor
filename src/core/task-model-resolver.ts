@@ -1,5 +1,6 @@
 import type { PluginSettings, ResolvedTaskConfig, TaskType, ModelParameters } from "../types";
 import { DEFAULT_MODEL_CAPABILITIES } from "../types";
+import { cloneJson } from "../utils/clone";
 import { suppressChatSampling } from "./provider-request-builders";
 
 export function resolveTaskModelSnapshot(settings: PluginSettings, taskType: TaskType, providerRef?: string): ResolvedTaskConfig {
@@ -30,7 +31,7 @@ export function resolveTaskModelSnapshot(settings: PluginSettings, taskType: Tas
   const samplingSuppressed = taskType !== "index" && suppressChatSampling(provider?.apiFormat, model, reasoningEffort, thinkingBudget);
   return {
     providerId,
-    providerSnapshot: provider ? JSON.parse(JSON.stringify(provider)) : undefined,
+    providerSnapshot: provider ? cloneJson(provider) : undefined,
     model,
     capabilities,
     configuredSampling: { temperature: parameters.temperature, topP: parameters.topP },

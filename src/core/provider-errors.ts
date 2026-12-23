@@ -64,15 +64,23 @@ export function summarizeProviderErrorDetails(details: unknown): Record<string, 
   return Object.keys(summary).length > 0 ? summary : undefined;
 }
 
-/** HTTP 错误响应 */
+/** HTTP 错误响应；Gemini 的 code 是数字，具体原因放在 status。 */
 interface HttpErrorResponse {
   error?: {
     message?: string;
     type?: string;
-    code?: string;
+    code?: string | number;
+    status?: string;
     param?: string;
   };
 }
+
+const ACCOUNT_LIMIT_PATTERN = /spend[_ -]?cap|quota|billing|budget|payment|past[_ -]due|insufficient[_ -](?:balance|funds|credits?)|额度|余额|欠费/i;
+const INVALID_KEY_PATTERN = /unregistered callers|(?:invalid|incorrect|expired|revoked|missing)[_ -]api[_ -]?key|api[_ -]?key[^.]{0,40}\b(?:invalid|incorrect|expired|revoked|missing|leaked|not valid)\b/i;
+const OVERLOAD_PATTERN = /high demand|overloaded|(?:at|over|out of|no|insufficient)[_ -]capacity/i;
+
+/** 上游在入口明确拒单的标记，重试时使用更长的退避。 */
+export const UPSTREAM_OVERLOADED_KIND = "upstream-overloaded";
 
 /**
  * 将 HTTP 状态码映射为错误结果
@@ -84,22 +92,35 @@ export function mapHttpError(status: number, responseText: string, apiKey?: stri
   let providerType: string | undefined;
   let providerCode: string | undefined;
   let providerParam: string | undefined;
+  // 错误对象里的机器可读标识与说明；网关的空响应、HTML 和纯文本不会填充它。
+  let structuredError = "";
   try {
     const errorData: HttpErrorResponse = JSON.parse(responseText);
     if (errorData.error?.message) {
       rawDetail = errorData.error.message;
     }
     providerType = errorData.error?.type;
-    providerCode = errorData.error?.code;
+    providerCode = errorData.error?.code === undefined ? undefined : String(errorData.error.code);
     providerParam = errorData.error?.param;
+    structuredError = [errorData.error?.status, providerType, providerCode, errorData.error?.message].filter(Boolean).join(" ");
   } catch {
     // 保持原始文本
   }
   rawDetail = sanitizeProviderErrorDetail(rawDetail, apiKey);
 
-  // 认证错误 (401/403) → E203_INVALID_API_KEY
-  if (status === 401 || status === 403) {
+  // 403 多数是额度、计费或权限限制，只有正文明确指向密钥时才提示更换 API Key。
+  const accountLimited = ACCOUNT_LIMIT_PATTERN.test(`${structuredError} ${rawDetail}`);
+  if (status === 401 || (status === 403 && !accountLimited && INVALID_KEY_PATTERN.test(`${structuredError} ${rawDetail}`))) {
     return err("E203_INVALID_API_KEY", "认证失败，请检查 API Key 是否正确", { status, rawResponse: rawDetail });
+  }
+  if (status === 403) {
+    return err(
+      "E209_PROVIDER_ACCESS_DENIED",
+      accountLimited
+        ? "账户额度或消费上限已用尽，或计费状态异常 (403)；未自动重试"
+        : "服务拒绝访问 (403)，请检查该密钥的模型权限、项目状态和地区限制；未自动重试",
+      { status, rawResponse: rawDetail, providerMessage: rawDetail },
+    );
   }
 
   // 速率限制 (429) → E202_RATE_LIMITED
@@ -125,6 +146,17 @@ export function mapHttpError(status: number, responseText: string, apiKey?: stri
       "服务请求超时，结果未知；为避免重复计费未自动重试",
       { status, kind: "upstream-http", rawResponse: rawDetail },
     );
+  }
+
+  // 上游用结构化错误明确说明容量不足时，请求没有被接收。Gemini 文档要求客户端对
+  // Flex 的 503 自行退避重试，并说明失败请求不收取 token 费用。只写“不可用”的 503
+  // 可能来自中转断连，仍按结果未知处理。
+  if (status === 503 && OVERLOAD_PATTERN.test(structuredError)) {
+    return err("E204_PROVIDER_ERROR", "上游当前过载 (503)，请求未被接收，请稍后重试", {
+      status,
+      kind: UPSTREAM_OVERLOADED_KIND,
+      rawResponse: rawDetail,
+    });
   }
 
   // 网关/代理在长请求中可能已经把请求转发给模型，再返回 502/503/504。

@@ -33,6 +33,11 @@ function buildAuthHeaders(apiKey: string, authScheme: ProviderAuthScheme): Recor
   }
 }
 
+function withoutResponseBody(details: unknown): { status?: unknown; kind?: unknown } {
+  const { status, kind } = details as { status?: unknown; kind?: unknown };
+  return kind === undefined ? { status } : { status, kind };
+}
+
 /** 单次请求在这里完成传输、用量记录和错误映射；重试仍由调用方决定。 */
 export class ProviderRequestExecutor {
   constructor(
@@ -248,7 +253,11 @@ export class ProviderRequestExecutor {
       this.logger.debug("ProviderManager", "流式响应证据（不含正文）", safeStreamResponseEvidence(response, streamTransport));
 
       if (response.status < 200 || response.status >= 300) {
-        const mapped = mapHttpError(response.status, streamTransport === "renderer-fetch" ? "" : response.body, apiKey);
+        const classified = mapHttpError(response.status, response.body, apiKey);
+        // renderer 通道只用正文分类，不把正文带进错误详情。
+        const mapped = streamTransport === "renderer-fetch" && !classified.ok
+          ? err(classified.error.code, classified.error.message, withoutResponseBody(classified.error.details))
+          : classified;
         attempt.finish(mapped.ok ? "succeeded" : mapped.error.code === "E206_PROVIDER_REQUEST_UNCERTAIN" ? "uncertain" : "known-failure", mapped.ok ? undefined : mapped.error.code);
         return mapped;
       }

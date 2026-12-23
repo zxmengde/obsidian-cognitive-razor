@@ -15,6 +15,13 @@ describe("OpenAI Responses adapter", () => {
     expect(verify.instructions).toContain("内联来源链接");
   });
 
+  it.each([["standard", "default"], ["flex", "flex"], ["priority", "priority"]] as const)("sends the %s tier under OpenAI's name %s", (serviceTier, wire) => {
+    const body = OPENAI_RESPONSES_ADAPTER.buildRequestBody({
+      providerId: "fixture", model: "model", messages: [{ role: "user", content: "hello" }], serviceTier,
+    }, { purpose: "write" });
+    expect(body.service_tier).toBe(wire);
+  });
+
   it.each([undefined, null, {}])("rejects an explicitly incomplete response without a reason (%j)", (incompleteDetails) => {
     expect(OPENAI_RESPONSES_ADAPTER.parseResponse({
       status: "incomplete",

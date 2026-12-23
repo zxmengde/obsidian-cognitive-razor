@@ -1087,6 +1087,75 @@ describe("ProviderManager", () => {
     }
   });
 
+  it.each([
+    JSON.stringify({ error: { code: 503, status: "UNAVAILABLE", message: "This model is currently experiencing high demand. Please try again later." } }),
+    JSON.stringify({ error: { type: "overloaded_error", message: "Try again later" } }),
+  ])("backs off and retries a 503 whose structured error says the upstream was overloaded: %s", async (text) => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(requestUrl).mockResolvedValue({ status: 503, json: {}, text } as never);
+      const ledger = new InMemoryExternalCallLedger(() => 1);
+      const manager = new ProviderManager(createSettingsStore(), createLogger(), undefined, undefined, ledger);
+      const pending = manager.chat({
+        providerId: "provider-1",
+        model: "model",
+        messages: [{ role: "user", content: "overloaded" }],
+      });
+
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(requestUrl).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(requestUrl).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await pending).toMatchObject({
+        ok: false,
+        error: { code: "E204_PROVIDER_ERROR", details: { status: 503, providerAttempts: 3 } },
+      });
+      expect(requestUrl).toHaveBeenCalledTimes(3);
+      expect(ledger.list().map((attempt) => attempt.outcome)).toEqual(["known-failure", "known-failure", "known-failure"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    "",
+    "<html><body>503 Service Temporarily Unavailable: overloaded</body></html>",
+    "upstream overloaded",
+    JSON.stringify({ error: { code: 503, status: "UNAVAILABLE", message: "The service is currently unavailable." } }),
+  ])("never replays a 503 without an explicit structured overload rejection: %j", async (text) => {
+    vi.mocked(requestUrl).mockResolvedValue({ status: 503, json: {}, text } as never);
+    const manager = new ProviderManager(createSettingsStore(), createLogger());
+
+    const result = await manager.chat({
+      providerId: "provider-1",
+      model: "model",
+      messages: [{ role: "user", content: "ambiguous 503" }],
+    });
+
+    expect(result).toMatchObject({ ok: false, error: { code: "E206_PROVIDER_REQUEST_UNCERTAIN", details: { providerAttempts: 1 } } });
+    expect(requestUrl).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["E209_PROVIDER_ACCESS_DENIED", { code: 403, status: "PERMISSION_DENIED", message: "Spend cap breached for this API key" }],
+    ["E209_PROVIDER_ACCESS_DENIED", { code: "insufficient_user_quota", message: "用户额度不足" }],
+    ["E209_PROVIDER_ACCESS_DENIED", { type: "permission_error", message: "Your API key does not have permission to use this model" }],
+    ["E203_INVALID_API_KEY", { code: 403, status: "PERMISSION_DENIED", message: "Your API key was reported as leaked. Please use another API key." }],
+  ])("reports HTTP 403 as %s for %j without retrying", async (code, error) => {
+    vi.mocked(requestUrl).mockResolvedValue({ status: 403, json: {}, text: JSON.stringify({ error }) } as never);
+    const manager = new ProviderManager(createSettingsStore(), createLogger());
+
+    const result = await manager.chat({
+      providerId: "provider-1",
+      model: "model",
+      messages: [{ role: "user", content: "denied" }],
+    });
+
+    expect(result).toMatchObject({ ok: false, error: { code, details: { status: 403, providerAttempts: 1 } } });
+    expect(requestUrl).toHaveBeenCalledOnce();
+  });
+
   it("does not retry a non-stream network failure whose delivery state is unknown", async () => {
     vi.mocked(requestUrl).mockRejectedValue(new Error("socket hang up") as never);
 
@@ -2104,6 +2173,14 @@ describe("explicit production renderer transport", () => {
     const fetcher = vi.fn(async () => response("private error body", 401)); vi.stubGlobal("fetch", fetcher);
     const manager = new ProviderManager(createSettingsStore({ enableStreamingKeepalive: true, streamingTransport: "renderer-fetch" }), createLogger());
     const result = await manager.chat(request); expect(result).toMatchObject({ ok: false, error: { code: "E203_INVALID_API_KEY", details: { status: 401 } } }); expect(JSON.stringify(result)).not.toContain("private error body"); expect(fetcher).toHaveBeenCalledOnce(); manager.dispose();
+  });
+  it("renderer HTTP rejection is classified by its body without retaining it", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => response(JSON.stringify({ error: { message: "private quota detail" } }), 403)));
+    const manager = new ProviderManager(createSettingsStore({ enableStreamingKeepalive: true, streamingTransport: "renderer-fetch" }), createLogger());
+    const result = await manager.chat(request);
+    expect(result).toMatchObject({ ok: false, error: { code: "E209_PROVIDER_ACCESS_DENIED", message: expect.stringContaining("账户额度") as string } });
+    expect(JSON.stringify(result)).not.toContain("private quota detail");
+    manager.dispose();
   });
   it("retains complete JSON compatibility and emits only whitelisted framing evidence", async () => {
     const fetcher = vi.fn(async () => response(JSON.stringify({ choices: [{ message: { content: "private answer" }, finish_reason: "stop" }] })));

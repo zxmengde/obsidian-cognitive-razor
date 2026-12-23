@@ -1,11 +1,17 @@
-import { err, ok, SERVICE_TIERS } from "../types";
+import { err, isServiceTier, ok } from "../types";
 import type {
   ChatRequest,
   ChatResponseFormat,
   ProviderConfig,
   Result,
+  ServiceTier,
   WebSearchPurpose,
 } from "../types";
+
+/** OpenAI 没有 standard 这个取值，标准档的官方名称是 default；其余档位同名。 */
+export function openAIServiceTier(tier: ServiceTier): string {
+  return tier === "standard" ? "default" : tier;
+}
 
 export function buildJsonSchemaResponseFormat(name: string, schema: object): ChatResponseFormat {
   return {
@@ -89,7 +95,7 @@ export function validateChatParameters(
   }
   if (apiFormat === "gemini-generative-language" && request.reasoning_effort !== undefined) return err("E101_INVALID_INPUT", "Gemini 请配置 thinkingLevel");
   if (request.serviceTier !== undefined) {
-    if (!SERVICE_TIERS.includes(request.serviceTier)) {
+    if (!isServiceTier(request.serviceTier)) {
       return err("E101_INVALID_INPUT", "serviceTier 无效", { parameter: "serviceTier" });
     }
     if (apiFormat === "anthropic-messages") {

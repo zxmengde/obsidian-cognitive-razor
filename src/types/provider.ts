@@ -4,6 +4,8 @@
  * Chat/Embed 请求响应与 Provider 能力
  */
 
+import type { ModelCapabilities, ServiceTier } from "./model-config";
+
 // ============================================================================
 // Provider 基础
 // ============================================================================
@@ -77,7 +79,7 @@ export interface ChatRequest {
     reasoning_effort?: ReasoningEffort;
     thinkingLevel?: string;
     thinkingBudget?: number;
-    serviceTier?: import("./model-config").ServiceTier;
+    serviceTier?: ServiceTier;
     response_format?: ChatResponseFormat;
     webSearch?: WebSearchOptions;
     previousResponseId?: string;
@@ -87,7 +89,7 @@ export interface ChatRequest {
     promptCacheMode?: "implicit" | "explicit";
     promptCacheTtl?: "30m";
     /** Effective task capabilities captured at attempt start. */
-    capabilities?: import("./model-config").ModelCapabilities;
+    capabilities?: ModelCapabilities;
 }
 
 /** 聊天消息 */

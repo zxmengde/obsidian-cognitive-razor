@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CognitiveRazorError, safeErrorMessage, toErr } from "./result";
+import { CognitiveRazorError, toErr } from "./result";
 
 describe("result error boundaries", () => {
   it("keeps unknown Error messages out of user-visible results", () => {
@@ -10,7 +10,6 @@ describe("result error boundaries", () => {
     );
 
     expect(result.error.message).toBe("操作失败");
-    expect(safeErrorMessage(result)).toBe("[E500_INTERNAL_ERROR] 操作失败");
     expect(result.error.message).not.toContain("fake-secret-token-value");
   });
 

@@ -1,6 +1,6 @@
 /** 设置的默认值与纯数据转换集中在这里，使持久化不依赖转换细节。 */
 
-import { CR_TYPES, err, ok } from "../types";
+import { CR_TYPES, err, isServiceTier, ok } from "../types";
 import type {
   DirectoryScheme,
   EmbeddingApiFormat,
@@ -15,6 +15,7 @@ import type {
   TaskType,
 } from "../types";
 import { DEFAULT_MODEL_CAPABILITIES } from "../types";
+import { cloneJson } from "../utils/clone";
 
 const DEFAULT_DIRECTORY_SCHEME: DirectoryScheme = {
   domain: "C-知识库/1-领域",
@@ -455,10 +456,9 @@ function normalizeProviderParameters(raw: unknown, field: string): Result<Provid
     result.thinkingLevel = raw.thinkingLevel.trim();
   }
   if (raw.serviceTier !== undefined) {
-    if (typeof raw.serviceTier !== "string" || !(["standard", "flex", "priority"] as const).includes(raw.serviceTier.trim() as "standard" | "flex" | "priority")) {
-      return err("E101_INVALID_INPUT", `${field}.serviceTier 无效`);
-    }
-    result.serviceTier = raw.serviceTier.trim() as "standard" | "flex" | "priority";
+    const tier = typeof raw.serviceTier === "string" ? raw.serviceTier.trim() : raw.serviceTier;
+    if (!isServiceTier(tier)) return err("E101_INVALID_INPUT", `${field}.serviceTier 无效`);
+    result.serviceTier = tier;
   }
   return ok(result);
 }
@@ -475,9 +475,7 @@ function normalizeParameterOverrides(raw: unknown, field: string): Result<ModelP
     if (key === "topP" && !validNumber(value, `${field}.${key}`, 0, 1).ok) return err("E101_INVALID_INPUT", `${field}.${key} 无效`);
     if (["maxTokens", "embeddingDimension", "thinkingBudget"].includes(key) && !validInteger(value, `${field}.${key}`, 1).ok) return err("E101_INVALID_INPUT", `${field}.${key} 无效`);
     if (["reasoning_effort", "thinkingLevel"].includes(key) && (typeof value !== "string" || !value.trim())) return err("E101_INVALID_INPUT", `${field}.${key} 无效`);
-    if (key === "serviceTier" && (typeof value !== "string" || !(["standard", "flex", "priority"] as const).includes(value.trim() as "standard" | "flex" | "priority"))) {
-      return err("E101_INVALID_INPUT", `${field}.${key} 无效`);
-    }
+    if (key === "serviceTier" && !isServiceTier(typeof value === "string" ? value.trim() : value)) return err("E101_INVALID_INPUT", `${field}.${key} 无效`);
     (result as Record<string, unknown>)[key] = typeof value === "string" ? value.trim() : value;
   }
   return ok(Object.keys(result).length ? result : undefined);
@@ -508,7 +506,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 function cloneTaskModels(models: Record<TaskType, TaskModelConfig>): Record<TaskType, TaskModelConfig> {
   const result = {} as Record<TaskType, TaskModelConfig>;
   for (const taskType of TASK_TYPES) {
-    result[taskType] = JSON.parse(JSON.stringify(models[taskType]));
+    result[taskType] = cloneJson(models[taskType]);
   }
   return result;
 }
@@ -518,7 +516,7 @@ export function cloneSettings(settings: PluginSettings): PluginSettings {
     ...settings,
     directoryScheme: { ...settings.directoryScheme },
     providers: Object.fromEntries(
-      Object.entries(settings.providers).map(([id, provider]) => [id, JSON.parse(JSON.stringify(provider))]),
+      Object.entries(settings.providers).map(([id, provider]) => [id, cloneJson(provider)]),
     ),
     taskModels: cloneTaskModels(settings.taskModels),
   };

@@ -6,6 +6,10 @@ import {
   getErrorCategory,
   isRetryableErrorCode,
 } from "../data/error-codes";
+import { UPSTREAM_OVERLOADED_KIND } from "./provider-errors";
+
+/** 过载通常持续数秒以上；与 Gemini Flex 官方示例一致，从 5 秒开始翻倍。 */
+const OVERLOAD_BASE_DELAY_MS = 5_000;
 
 /** 重试策略类型 */
 type RetryStrategy =
@@ -101,7 +105,9 @@ export class RetryHandler {
   private calculateWaitTime(error: Err, attempt: number, baseDelayMs: number = 1000): number {
     const classification = this.classifyError(error.error.code);
     if (classification.strategy === "exponential") {
-      return baseDelayMs * Math.pow(2, attempt - 1);
+      const details = error.error.details as { kind?: unknown } | null | undefined;
+      const base = details?.kind === UPSTREAM_OVERLOADED_KIND ? Math.max(baseDelayMs, OVERLOAD_BASE_DELAY_MS) : baseDelayMs;
+      return base * Math.pow(2, attempt - 1);
     }
     return 0;
   }

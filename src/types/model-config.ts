@@ -12,8 +12,12 @@ export interface ModelCapabilities {
   responseContinuation: boolean;
 }
 
-export type ServiceTier = "standard" | "flex" | "priority";
-export const SERVICE_TIERS: readonly ServiceTier[] = ["standard", "flex", "priority"];
+export const SERVICE_TIERS = ["standard", "flex", "priority"] as const;
+export type ServiceTier = typeof SERVICE_TIERS[number];
+
+export function isServiceTier(value: unknown): value is ServiceTier {
+  return (SERVICE_TIERS as readonly unknown[]).includes(value);
+}
 
 export interface ModelParameters {
   temperature?: number;

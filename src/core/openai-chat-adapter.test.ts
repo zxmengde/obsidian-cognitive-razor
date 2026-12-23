@@ -48,6 +48,13 @@ describe("OpenAI Chat Completions adapter", () => {
     });
   });
 
+  it.each([["standard", "default"], ["flex", "flex"], ["priority", "priority"]] as const)("sends the %s tier under OpenAI's name %s", (serviceTier, wire) => {
+    const body = OPENAI_CHAT_COMPLETIONS_ADAPTER.buildRequestBody({
+      providerId: "provider-1", model: "model", messages: [{ role: "user", content: "hello" }], serviceTier,
+    });
+    expect(body.service_tier).toBe(wire);
+  });
+
   it("delegates response shape validation to the protocol parser", () => {
     expect(OPENAI_CHAT_COMPLETIONS_ADAPTER.parseResponse({
       choices: [{ message: { content: "ok" }, finish_reason: "stop" }],

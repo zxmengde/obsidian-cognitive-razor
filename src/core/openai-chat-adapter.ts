@@ -2,7 +2,7 @@ import type {
   ChatRequest,
 } from "../types";
 import { parseOpenAIChatResponse } from "./provider-response-parsers";
-import { suppressChatSampling } from "./provider-request-builders";
+import { openAIServiceTier, suppressChatSampling } from "./provider-request-builders";
 import type { ChatProtocolAdapter } from "./chat-protocol-adapter";
 
 function buildRequestBody(request: ChatRequest): Record<string, unknown> {
@@ -15,7 +15,7 @@ function buildRequestBody(request: ChatRequest): Record<string, unknown> {
   if (!reasoningActive && request.topP !== undefined) body.top_p = request.topP;
   if (request.maxTokens !== undefined) body.max_tokens = request.maxTokens;
   if (request.reasoning_effort !== undefined) body.reasoning_effort = request.reasoning_effort;
-  if (request.serviceTier !== undefined) body.service_tier = request.serviceTier;
+  if (request.serviceTier !== undefined) body.service_tier = openAIServiceTier(request.serviceTier);
   if (request.response_format) body.response_format = request.response_format;
   return body;
 }

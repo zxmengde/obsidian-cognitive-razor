@@ -19,7 +19,7 @@ export { CR_TYPES } from "./domain";
 
 // Result Monad
 export type { Err, Result } from "./result";
-export { ok, err, CognitiveRazorError, toErr, safeErrorMessage } from "./result";
+export { ok, err, CognitiveRazorError, toErr } from "./result";
 
 // 任务系统
 export type {
@@ -88,4 +88,4 @@ export type {
 } from "./workflow";
 
 export type { ModelCapabilities, ModelParameters, ModelParameterOverrides, ResolvedTaskConfig, ServiceTier } from "./model-config";
-export { DEFAULT_MODEL_CAPABILITIES, SERVICE_TIERS } from "./model-config";
+export { DEFAULT_MODEL_CAPABILITIES, isServiceTier } from "./model-config";
