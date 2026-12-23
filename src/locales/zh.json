@@ -493,7 +493,8 @@
         "anthropicSamplingConflict": "Anthropic Messages 不能同时发送 temperature 和 top_p，请在发送前将其中一项设为「不发送」。",
         "anthropicTemperatureRange": "Anthropic Messages 的 temperature 必须在 0–1 之间，当前配置会在发送前拒绝请求。",
         "anthropicBudgetMin": "Anthropic Thinking budget 必须是不小于 1024 的整数，当前配置会在发送前拒绝请求。",
-        "anthropicMaxTokensTooSmall": "Anthropic 最大输出 token 数必须大于 Thinking budget，当前配置会在发送前拒绝请求。"
+        "anthropicMaxTokensTooSmall": "Anthropic 最大输出 token 数必须大于 Thinking budget，当前配置会在发送前拒绝请求。",
+        "serviceTierUnsupported": "Anthropic Messages 不支持同步服务档位（serviceTier），当前配置会在发送前拒绝请求；请改为「不发送」。"
       },
       "modelUnavailable": "尚未配置模型，当前无法发起此任务请求",
       "resolvedOnly": "仅为解析值；服务或模型未就绪"
@@ -782,6 +783,12 @@
       "reasoningEffort": "推理强度",
       "thinkingLevel": "Thinking level",
       "thinkingBudget": "Thinking budget",
+      "serviceTier": "服务档位",
+      "serviceTierDesc": "可选的计费与调度档位（Gemini 发送 serviceTier，OpenAI 发送 service_tier）。选择弹性（flex）可省约 50% 费用，但排队通常需 1–15 分钟且高峰更易限流，建议配合将超时调至 1200–1800 秒。",
+      "serviceTierDefault": "默认（不发送）",
+      "serviceTierStandard": "标准 (standard)",
+      "serviceTierFlex": "弹性省 50% (flex)",
+      "serviceTierPriority": "优先 (priority)",
       "longTaskReasoningWarning": "Write/Verify 属于长任务；高及以上推理强度可能显著增加耗时、上游 5xx 和费用。建议先使用“低”。",
       "embeddingDimension": "嵌入维度",
       "embeddingDimensionDesc": "可选的嵌入向量维度；留空时不发送 dimensions 参数。",

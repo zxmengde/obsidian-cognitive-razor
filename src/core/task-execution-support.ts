@@ -191,6 +191,7 @@ export function buildTaskChatRequest(
     reasoning_effort: modelSnapshot.reasoningEffort,
     thinkingLevel: modelSnapshot.thinkingLevel,
     thinkingBudget: modelSnapshot.thinkingBudget,
+    serviceTier: modelSnapshot.serviceTier,
     // Responses continuation hides prior stages from this request's prompt.
     // With explicit prompt caching that prevents the accumulated stage context
     // from becoming part of the growing cacheable prefix.

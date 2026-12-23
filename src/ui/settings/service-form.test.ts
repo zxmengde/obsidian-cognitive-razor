@@ -78,9 +78,11 @@ describe("service form", () => {
     const chat = buildServiceConfig(form({ enableWebSearch: true, promptCaching: true, responseContinuation: true, thinkingLevel: "HIGH" }), undefined);
     expect(chat.capabilities).toMatchObject({ nativeWebSearch: false, promptCaching: false, responseContinuation: false });
     expect(chat.parameters).not.toHaveProperty("thinkingLevel");
-    const gemini = buildServiceConfig(form({ apiFormat: "gemini-generative-language", reasoningSupported: true, reasoningEffort: "high", thinkingLevel: "HIGH" }),
+    const gemini = buildServiceConfig(form({ apiFormat: "gemini-generative-language", reasoningSupported: true, reasoningEffort: "high", thinkingLevel: "HIGH", serviceTier: "flex" }),
       { parameters: { thinkingBudget: 2000 } } as ProviderConfig);
-    expect(gemini.parameters).toEqual({ thinkingLevel: "HIGH", thinkingBudget: 2000 });
+    expect(gemini.parameters).toEqual({ thinkingLevel: "HIGH", thinkingBudget: 2000, serviceTier: "flex" });
+    const anthropic = buildServiceConfig(form({ apiFormat: "anthropic-messages", embeddingApiFormat: "disabled", serviceTier: "flex" }), undefined);
+    expect(anthropic.parameters).not.toHaveProperty("serviceTier");
     const responses = buildServiceConfig(form({ apiFormat: "openai-responses", promptCaching: true, promptCacheMode: "explicit" }), undefined);
     expect(responses.capabilities).toMatchObject({ promptCaching: true, promptCacheMode: "explicit", promptCacheTtl: "30m" });
     expect(buildServiceConfig(form({ apiFormat: "disabled", chatModel: "kept" }), undefined).defaultChatModel).toBe("");

@@ -63,6 +63,14 @@ describe("chat parameter validation", () => {
     expect(validateChatParameters(request({ webSearch: { purpose: "write" } }), "openai-chat-completions").ok).toBe(false);
     expect(validateChatParameters(request({ webSearch: { purpose: "write" } }), "openai-responses").ok).toBe(true);
   });
+  it("accepts serviceTier on Gemini and OpenAI protocols and rejects it on Anthropic", () => {
+    expect(validateChatParameters(request({ serviceTier: "flex" }), "gemini-generative-language").ok).toBe(true);
+    expect(validateChatParameters(request({ serviceTier: "flex" }), "openai-responses").ok).toBe(true);
+    expect(validateChatParameters(request({ serviceTier: "flex" }), "openai-chat-completions").ok).toBe(true);
+    expect(validateChatParameters(request({ serviceTier: "flex" }), "anthropic-messages")).toMatchObject({
+      ok: false, error: { code: "E101_INVALID_INPUT", details: { parameter: "serviceTier" } },
+    });
+  });
 });
 
 describe("native search resolution and policy", () => {

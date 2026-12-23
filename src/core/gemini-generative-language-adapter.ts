@@ -39,6 +39,7 @@ function buildRequestPlan(
 
   if (systemInstruction) body.systemInstruction = { parts: [{ text: systemInstruction }] };
   if (Object.keys(generationConfig).length > 0) body.generationConfig = generationConfig;
+  if (request.serviceTier !== undefined) body.serviceTier = request.serviceTier;
   if (webSearch) body.tools = [{ google_search: {} }];
   return { body, contentCount: contents.length };
 }

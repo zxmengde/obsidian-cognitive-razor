@@ -52,6 +52,7 @@ function buildRequestBody(
   if (!reasoningActive && request.temperature !== undefined) body.temperature = request.temperature;
   if (!reasoningActive && request.topP !== undefined) body.top_p = request.topP;
   if (request.maxTokens !== undefined) body.max_output_tokens = request.maxTokens;
+  if (request.serviceTier !== undefined) body.service_tier = request.serviceTier;
 
   const textConfig = buildResponsesTextConfig(request.response_format);
   if (textConfig) body.text = { format: textConfig };

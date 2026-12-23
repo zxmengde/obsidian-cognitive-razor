@@ -12,12 +12,16 @@ export interface ModelCapabilities {
   responseContinuation: boolean;
 }
 
+export type ServiceTier = "standard" | "flex" | "priority";
+export const SERVICE_TIERS: readonly ServiceTier[] = ["standard", "flex", "priority"];
+
 export interface ModelParameters {
   temperature?: number;
   topP?: number;
   reasoning_effort?: string;
   thinkingLevel?: string;
   thinkingBudget?: number;
+  serviceTier?: ServiceTier;
   maxTokens?: number;
   embeddingDimension?: number;
 }
@@ -35,6 +39,7 @@ export interface ResolvedTaskConfig {
   configuredSampling?: { temperature?: number; topP?: number };
   thinkingLevel?: string;
   thinkingBudget?: number;
+  serviceTier?: ServiceTier;
   maxTokens?: number;
   embeddingDimension?: number;
 }

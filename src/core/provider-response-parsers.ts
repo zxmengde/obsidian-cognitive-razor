@@ -94,14 +94,17 @@ const GEMINI_FINISH_REASONS: ReadonlySet<string | undefined> = new Set([
 ]);
 
 /** Small non-sensitive whitelist; never copy arbitrary response metadata. */
-function reportedMetadata(raw: unknown): Pick<ChatResponse, "reportedModel" | "reportedCacheMode" | "reportedCacheTtl"> {
+function reportedMetadata(raw: unknown): Pick<ChatResponse, "reportedModel" | "reportedCacheMode" | "reportedCacheTtl" | "reportedServiceTier"> {
   const root = asRecord(raw);
   const model = root?.model ?? root?.modelVersion;
   const options = asRecord(root?.prompt_cache_options);
+  const usageMetadata = asRecord(root?.usageMetadata);
+  const serviceTier = usageMetadata?.serviceTier ?? root?.serviceTier ?? root?.service_tier;
   return {
     ...(typeof model === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_./:-]{0,127}$/.test(model) ? { reportedModel: model } : {}),
     ...(options?.mode === "implicit" || options?.mode === "explicit" ? { reportedCacheMode: options.mode } : {}),
     ...(options?.ttl === "30m" ? { reportedCacheTtl: options.ttl } : {}),
+    ...(typeof serviceTier === "string" && /^[a-zA-Z0-9_-]{1,32}$/.test(serviceTier) ? { reportedServiceTier: serviceTier } : {}),
   };
 }
 

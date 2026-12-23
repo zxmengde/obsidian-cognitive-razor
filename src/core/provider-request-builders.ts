@@ -1,4 +1,4 @@
-import { err, ok } from "../types";
+import { err, ok, SERVICE_TIERS } from "../types";
 import type {
   ChatRequest,
   ChatResponseFormat,
@@ -88,6 +88,14 @@ export function validateChatParameters(
     }
   }
   if (apiFormat === "gemini-generative-language" && request.reasoning_effort !== undefined) return err("E101_INVALID_INPUT", "Gemini 请配置 thinkingLevel");
+  if (request.serviceTier !== undefined) {
+    if (!SERVICE_TIERS.includes(request.serviceTier)) {
+      return err("E101_INVALID_INPUT", "serviceTier 无效", { parameter: "serviceTier" });
+    }
+    if (apiFormat === "anthropic-messages") {
+      return err("E101_INVALID_INPUT", "Anthropic Messages 不支持同步 serviceTier，请清空或选择「不发送」", { parameter: "serviceTier" });
+    }
+  }
   if (request.promptCacheMode === "explicit" && apiFormat !== "openai-responses") return err("E101_INVALID_INPUT", "显式提示词缓存仅支持 OpenAI Responses 协议");
   if (request.promptCacheTtl !== undefined && apiFormat !== "openai-responses") return err("E101_INVALID_INPUT", "提示词缓存 TTL 仅支持 OpenAI Responses 协议");
   const temperatureMax = apiFormat === "anthropic-messages" ? 1 : 2;

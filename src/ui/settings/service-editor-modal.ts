@@ -308,6 +308,23 @@ export class ServiceEditorModal extends Modal {
       this.toggleRow(section, "pm-response-continuation", this.t("taskModels.fields.responseContinuation"), "",
         form.responseContinuation, disabled, (value) => { form.responseContinuation = value; });
     }
+    if (caps.serviceTier) {
+      const tierSetting = new Setting(section)
+        .setName(this.t("taskModels.fields.serviceTier"))
+        .setDesc(this.t("taskModels.fields.serviceTierDesc"));
+      tierSetting.addDropdown((dropdown) => {
+        dropdown
+          .addOption("", this.t("taskModels.fields.serviceTierDefault"))
+          .addOption("standard", this.t("taskModels.fields.serviceTierStandard"))
+          .addOption("flex", this.t("taskModels.fields.serviceTierFlex"))
+          .addOption("priority", this.t("taskModels.fields.serviceTierPriority"))
+          .setValue(form.serviceTier)
+          .setDisabled(disabled)
+          .onChange((value) => { form.serviceTier = value; this.afterEdit(); });
+        dropdown.selectEl.id = "pm-service-tier";
+        dropdown.selectEl.setAttribute("aria-label", this.t("taskModels.fields.serviceTier"));
+      });
+    }
     this.textRow(section, {
       id: "pm-max-tokens", field: "maxTokens", name: this.t("taskModels.fields.maxTokens"), desc: "",
       placeholder: this.t("taskModels.fields.maxTokensPlaceholder"), value: form.maxTokens, disabled,

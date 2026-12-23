@@ -624,6 +624,8 @@ export class ProviderManager implements ModelGateway {
         requestedCacheTtl: request.promptCacheTtl ?? "not-specified",
         reportedCacheMode: result.value.reportedCacheMode ?? "unknown",
         reportedCacheTtl: result.value.reportedCacheTtl ?? "unknown",
+        requestedServiceTier: request.serviceTier ?? "not-specified",
+        reportedServiceTier: result.value.reportedServiceTier ?? "unknown",
         ...responseUsageEvidence(result.value),
         requestLabel: request.requestLabel,
         tokensUsed: result.value.tokensUsed,

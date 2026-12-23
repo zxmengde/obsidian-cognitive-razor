@@ -87,5 +87,5 @@ export type {
   WorkflowPatch,
 } from "./workflow";
 
-export type { ModelCapabilities, ModelParameters, ModelParameterOverrides, ResolvedTaskConfig } from "./model-config";
-export { DEFAULT_MODEL_CAPABILITIES } from "./model-config";
+export type { ModelCapabilities, ModelParameters, ModelParameterOverrides, ResolvedTaskConfig, ServiceTier } from "./model-config";
+export { DEFAULT_MODEL_CAPABILITIES, SERVICE_TIERS } from "./model-config";

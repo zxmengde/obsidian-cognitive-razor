@@ -8,6 +8,7 @@ export type ParameterSource = 'task' | 'provider' | 'none';
 const SNAPSHOT_KEYS = {
     temperature: 'temperature', topP: 'topP', reasoning_effort: 'reasoningEffort',
     thinkingLevel: 'thinkingLevel', thinkingBudget: 'thinkingBudget',
+    serviceTier: 'serviceTier',
     maxTokens: 'maxTokens', embeddingDimension: 'embeddingDimension',
 } as const;
 
@@ -19,7 +20,7 @@ export interface TaskParameterSummary {
     omitted: boolean;
     unsupported: boolean;
     samplingSuppressed: boolean;
-    protocolIssue?: 'geminiOnly' | 'effortNotGemini' | 'thinkingConflict' | 'unsupportedEffort' | 'anthropicSamplingConflict' | 'anthropicTemperatureRange' | 'anthropicBudgetMin' | 'anthropicMaxTokensTooSmall';
+    protocolIssue?: 'geminiOnly' | 'effortNotGemini' | 'thinkingConflict' | 'unsupportedEffort' | 'anthropicSamplingConflict' | 'anthropicTemperatureRange' | 'anthropicBudgetMin' | 'anthropicMaxTokensTooSmall' | 'serviceTierUnsupported';
 }
 
 export function taskParameterInputs(
@@ -63,6 +64,7 @@ export function describeTaskParameter(
         else if (format === 'anthropic-messages' && (key === 'temperature' || key === 'topP') && resolved.temperature !== undefined && resolved.topP !== undefined) protocolIssue = 'anthropicSamplingConflict';
         else if (format === 'anthropic-messages' && key === 'thinkingBudget' && typeof value === 'number' && value < 1024) protocolIssue = 'anthropicBudgetMin';
         else if (format === 'anthropic-messages' && (key === 'maxTokens' || key === 'thinkingBudget') && resolved.maxTokens !== undefined && resolved.thinkingBudget !== undefined && resolved.maxTokens <= resolved.thinkingBudget) protocolIssue = 'anthropicMaxTokensTooSmall';
+        else if (format === 'anthropic-messages' && key === 'serviceTier') protocolIssue = 'serviceTierUnsupported';
     }
     return {
         value, configuredValue, omitted, unsupported, samplingSuppressed, protocolIssue,

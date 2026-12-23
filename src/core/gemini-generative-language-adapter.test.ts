@@ -79,10 +79,17 @@ describe("Gemini Generative Language adapter", () => {
     expect(budgetOnly.body.generationConfig).toBeUndefined();
   });
 
-  it("delegates Gemini response parsing", () => {
+  it("delegates Gemini response parsing and forwards serviceTier", () => {
+    const plan = GEMINI_GENERATIVE_LANGUAGE_ADAPTER.buildRequestPlan({
+      providerId: "provider-1",
+      model: "gemini-4-neon",
+      messages: [{ role: "user", content: "hello" }],
+      serviceTier: "flex",
+    });
+    expect(plan.body.serviceTier).toBe("flex");
     expect(GEMINI_GENERATIVE_LANGUAGE_ADAPTER.parseResponse({
       candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: "STOP" }],
-      usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 3, totalTokenCount: 5 },
-    })).toMatchObject({ ok: true, value: { content: "ok", finishReason: "stop", tokensUsed: 5 } });
+      usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 3, totalTokenCount: 5, serviceTier: "flex" },
+    })).toMatchObject({ ok: true, value: { content: "ok", finishReason: "stop", tokensUsed: 5, reportedServiceTier: "flex" } });
   });
 });

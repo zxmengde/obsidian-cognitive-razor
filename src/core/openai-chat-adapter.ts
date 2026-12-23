@@ -15,6 +15,7 @@ function buildRequestBody(request: ChatRequest): Record<string, unknown> {
   if (!reasoningActive && request.topP !== undefined) body.top_p = request.topP;
   if (request.maxTokens !== undefined) body.max_tokens = request.maxTokens;
   if (request.reasoning_effort !== undefined) body.reasoning_effort = request.reasoning_effort;
+  if (request.serviceTier !== undefined) body.service_tier = request.serviceTier;
   if (request.response_format) body.response_format = request.response_format;
   return body;
 }

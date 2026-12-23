@@ -77,6 +77,7 @@ export interface ChatRequest {
     reasoning_effort?: ReasoningEffort;
     thinkingLevel?: string;
     thinkingBudget?: number;
+    serviceTier?: import("./model-config").ServiceTier;
     response_format?: ChatResponseFormat;
     webSearch?: WebSearchOptions;
     previousResponseId?: string;
@@ -113,6 +114,7 @@ export interface ChatResponse {
     reportedModel?: string;
     reportedCacheMode?: "implicit" | "explicit";
     reportedCacheTtl?: "30m";
+    reportedServiceTier?: string;
     responseId?: string;
     tokensUsed?: number;
     /** 提供商报告的输入 token。 */

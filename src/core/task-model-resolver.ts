@@ -40,6 +40,7 @@ export function resolveTaskModelSnapshot(settings: PluginSettings, taskType: Tas
     // Gemini 用 thinkingLevel 控制思考，不受 reasoning 开关限制。思考预算留在设置里，不进入请求。
     thinkingLevel: provider?.apiFormat === "gemini-generative-language" || capabilities.reasoning ? parameters.thinkingLevel : undefined,
     thinkingBudget,
+    serviceTier: taskType === "index" ? undefined : parameters.serviceTier,
     maxTokens: parameters.maxTokens,
     embeddingDimension: taskType === "index" ? parameters.embeddingDimension : undefined,
   };

@@ -1,5 +1,5 @@
 import { isValidProviderId } from "../../data/settings-store";
-import { DEFAULT_ENDPOINTS, type EmbeddingApiFormat, type ProviderApiFormat, type ProviderConfig } from "../../types";
+import { DEFAULT_ENDPOINTS, SERVICE_TIERS, type EmbeddingApiFormat, type ProviderApiFormat, type ProviderConfig, type ServiceTier } from "../../types";
 
 /**
  * 服务编辑框的表单状态、校验与配置组装。与界面分离，便于单独测试；
@@ -23,6 +23,7 @@ export interface ServiceForm {
   reasoningEffort: string;
   thinkingLevel: string;
   thinkingBudget: string;
+  serviceTier: string;
   promptCaching: boolean;
   promptCacheMode: "implicit" | "explicit";
   responseContinuation: boolean;
@@ -58,6 +59,7 @@ export function initialServiceForm(id: string, config?: ProviderConfig): Service
     reasoningEffort: config?.parameters?.reasoning_effort ?? "",
     thinkingLevel: config?.parameters?.thinkingLevel ?? "",
     thinkingBudget: optionalNumber(config?.parameters?.thinkingBudget),
+    serviceTier: config?.parameters?.serviceTier ?? "",
     promptCaching: config?.capabilities?.promptCaching ?? false,
     promptCacheMode: config?.capabilities?.promptCacheMode ?? "implicit",
     responseContinuation: config?.capabilities?.responseContinuation ?? false,
@@ -75,6 +77,7 @@ export function serviceFormCapabilities(form: ServiceForm) {
     gemini: format === "gemini-generative-language",
     promptCaching: format === "openai-responses" || format === "anthropic-messages",
     webSearch: format === "openai-responses" || format === "gemini-generative-language" || format === "anthropic-messages",
+    serviceTier: format === "gemini-generative-language" || format === "openai-responses" || format === "openai-chat-completions",
   };
 }
 
@@ -159,6 +162,7 @@ export function buildServiceConfig(form: ServiceForm, currentConfig: ProviderCon
       ...(caps.gemini && currentConfig?.parameters?.thinkingBudget !== undefined ? { thinkingBudget: currentConfig.parameters.thinkingBudget } : {}),
       ...(caps.anthropic && form.reasoningSupported && form.thinkingBudget.trim() ? { thinkingBudget: Number(form.thinkingBudget.trim()) } : {}),
       ...(form.reasoningSupported && !caps.gemini && form.reasoningEffort.trim() ? { reasoning_effort: form.reasoningEffort.trim() } : {}),
+      ...(caps.serviceTier && SERVICE_TIERS.includes(form.serviceTier.trim() as ServiceTier) ? { serviceTier: form.serviceTier.trim() as ServiceTier } : {}),
       ...(form.maxTokens.trim() ? { maxTokens: Number(form.maxTokens.trim()) } : {}),
       ...(form.embeddingDimension.trim() ? { embeddingDimension: Number(form.embeddingDimension.trim()) } : {}),
     },

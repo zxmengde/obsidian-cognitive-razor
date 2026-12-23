@@ -454,6 +454,12 @@ function normalizeProviderParameters(raw: unknown, field: string): Result<Provid
     if (typeof raw.thinkingLevel !== "string" || !raw.thinkingLevel.trim()) return err("E101_INVALID_INPUT", `${field}.thinkingLevel 无效`);
     result.thinkingLevel = raw.thinkingLevel.trim();
   }
+  if (raw.serviceTier !== undefined) {
+    if (typeof raw.serviceTier !== "string" || !(["standard", "flex", "priority"] as const).includes(raw.serviceTier.trim() as "standard" | "flex" | "priority")) {
+      return err("E101_INVALID_INPUT", `${field}.serviceTier 无效`);
+    }
+    result.serviceTier = raw.serviceTier.trim() as "standard" | "flex" | "priority";
+  }
   return ok(result);
 }
 
@@ -462,13 +468,16 @@ function normalizeParameterOverrides(raw: unknown, field: string): Result<ModelP
   if (!isRecord(raw)) return err("E101_INVALID_INPUT", `${field} 必须是对象`);
   const result: ModelParameterOverrides = {};
   for (const [key, value] of Object.entries(raw)) {
-    if (!["temperature", "topP", "reasoning_effort", "thinkingLevel", "thinkingBudget", "maxTokens", "embeddingDimension"].includes(key)) return err("E101_INVALID_INPUT", `${field}.${key} 不支持`);
+    if (!["temperature", "topP", "reasoning_effort", "thinkingLevel", "thinkingBudget", "serviceTier", "maxTokens", "embeddingDimension"].includes(key)) return err("E101_INVALID_INPUT", `${field}.${key} 不支持`);
     if (value === undefined) continue;
     if (value === null) { (result as Record<string, unknown>)[key] = null; continue; }
     if (key === "temperature" && !validNumber(value, `${field}.${key}`, 0, 2).ok) return err("E101_INVALID_INPUT", `${field}.${key} 无效`);
     if (key === "topP" && !validNumber(value, `${field}.${key}`, 0, 1).ok) return err("E101_INVALID_INPUT", `${field}.${key} 无效`);
     if (["maxTokens", "embeddingDimension", "thinkingBudget"].includes(key) && !validInteger(value, `${field}.${key}`, 1).ok) return err("E101_INVALID_INPUT", `${field}.${key} 无效`);
     if (["reasoning_effort", "thinkingLevel"].includes(key) && (typeof value !== "string" || !value.trim())) return err("E101_INVALID_INPUT", `${field}.${key} 无效`);
+    if (key === "serviceTier" && (typeof value !== "string" || !(["standard", "flex", "priority"] as const).includes(value.trim() as "standard" | "flex" | "priority"))) {
+      return err("E101_INVALID_INPUT", `${field}.${key} 无效`);
+    }
     (result as Record<string, unknown>)[key] = typeof value === "string" ? value.trim() : value;
   }
   return ok(Object.keys(result).length ? result : undefined);

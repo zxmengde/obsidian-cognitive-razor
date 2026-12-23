@@ -1,5 +1,5 @@
 import type { SettingDefinition, SettingDefinitionPage, TextComponent } from "obsidian";
-import type { ModelCapabilities, PluginSettings, TaskModelConfig, TaskType } from "../../types";
+import { SERVICE_TIERS, type ModelCapabilities, type PluginSettings, type ServiceTier, type TaskModelConfig, type TaskType } from "../../types";
 import { taskSettingsSummary } from "../settings-summaries";
 import { toProviderProbeReadModel } from "../provider-probe-result";
 import { resolveParameterValue, resolveParameterWrite, storedParameterMode, type TaskParameterMode } from "../task-model-parameters";
@@ -22,16 +22,17 @@ const SCOPE = "cr-scope";
 
 const PARAMETER_IDS: Record<TaskParameterKey, string> = {
   temperature: "temp", topP: "topp", reasoning_effort: "reasoning", thinkingLevel: "thinking-level",
-  thinkingBudget: "thinking-budget", maxTokens: "max-tokens", embeddingDimension: "dimension",
+  thinkingBudget: "thinking-budget", serviceTier: "service-tier", maxTokens: "max-tokens", embeddingDimension: "dimension",
 };
 const PARAMETER_LABELS: Record<TaskParameterKey, string> = {
   temperature: "temperature", topP: "topP", reasoning_effort: "reasoningEffort", thinkingLevel: "thinkingLevel",
-  thinkingBudget: "thinkingBudget", maxTokens: "maxTokens", embeddingDimension: "embeddingDimension",
+  thinkingBudget: "thinkingBudget", serviceTier: "serviceTier", maxTokens: "maxTokens", embeddingDimension: "embeddingDimension",
 };
 /** 搜索时也能用请求里的参数名找到对应行。 */
 const PARAMETER_ALIASES: Record<TaskParameterKey, string[]> = {
   temperature: ["temperature"], topP: ["top_p", "topP"], reasoning_effort: ["reasoning_effort", "推理"],
   thinkingLevel: ["thinking level", "思考"], thinkingBudget: ["thinking budget", "思考"],
+  serviceTier: ["service_tier", "serviceTier", "flex", "服务档位"],
   maxTokens: ["max_tokens", "最大输出"], embeddingDimension: ["dimensions", "维度"],
 };
 
@@ -190,13 +191,14 @@ export function buildTaskPage(
     const keys: TaskParameterKey[] = ["temperature", "topP"];
     const present = (key: TaskParameterKey) => resolveParameterValue(parameterInputs(key)) !== undefined || config.parameters?.[key] === null;
     if (activeApiFormat === "gemini-generative-language") {
-      keys.push("thinkingLevel");
+      keys.push("thinkingLevel", "serviceTier");
       if (present("reasoning_effort")) keys.push("reasoning_effort");
     } else if (activeApiFormat === "anthropic-messages") {
       keys.push("reasoning_effort", "thinkingBudget");
       if (present("thinkingLevel")) keys.push("thinkingLevel");
+      if (present("serviceTier")) keys.push("serviceTier");
     } else {
-      keys.push("reasoning_effort");
+      keys.push("reasoning_effort", "serviceTier");
       for (const key of ["thinkingLevel", "thinkingBudget"] as const) if (present(key)) keys.push(key);
     }
     keys.push("maxTokens");
@@ -240,6 +242,15 @@ export function buildTaskPage(
       return;
     }
     if (key === "reasoning_effort" || key === "thinkingLevel") {
+      taskState.clearParameter(taskType, key);
+      writeParameter(key, value);
+      return;
+    }
+    if (key === "serviceTier") {
+      if (!SERVICE_TIERS.includes(value as ServiceTier)) {
+        draftOf().parameterErrors[key] = text("valueRequired");
+        return;
+      }
       taskState.clearParameter(taskType, key);
       writeParameter(key, value);
       return;
@@ -299,6 +310,21 @@ export function buildTaskPage(
         dropdown.selectEl.setAttribute("aria-label", `${parameterLabel(key)} · ${text("mode")}`);
       });
       if (mode !== "set") return;
+      if (key === "serviceTier") {
+        setting.addDropdown((dropdown) => {
+          dropdown
+            .addOption("", text("enterValue"))
+            .addOption("standard", t("taskModels.fields.serviceTierStandard"))
+            .addOption("flex", t("taskModels.fields.serviceTierFlex"))
+            .addOption("priority", t("taskModels.fields.serviceTierPriority"))
+            .setValue(parameterValue(key))
+            .onChange((value) => handleParameterChange(key, value));
+          dropdown.selectEl.id = id;
+          dropdown.selectEl.setAttribute("aria-label", parameterLabel(key));
+          dropdown.selectEl.setAttribute("aria-describedby", `${id}-desc`);
+        });
+        return;
+      }
       setting.addText((input) => {
         const error = draftOf().parameterErrors[key];
         if (key !== "reasoning_effort" && key !== "thinkingLevel") {
