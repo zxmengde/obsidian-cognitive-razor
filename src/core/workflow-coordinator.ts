@@ -15,7 +15,7 @@ import { err, ok, toErr } from "../types";
 import { isConfirmedConcept } from "../domain/concept";
 import type { SettingsStore } from "../data/settings-store";
 import type { WorkflowStore } from "../data/workflow-store";
-import type { TaskPayloadResolver, TaskQueueHooks, TaskQueueWorkflowPort, TaskCompletionCommit } from "./task-queue";
+import type { TaskQueueHooks, TaskQueueWorkflowPort, TaskCompletionCommit } from "./task-queue";
 import type { TaskQueue } from "./task-queue";
 import type { NoteRepository } from "./note-repository";
 import type { ContentRenderer } from "./content-renderer";
@@ -105,10 +105,6 @@ export class WorkflowCoordinator {
   private readonly startingPaths = new Set<string>();
 
   constructor(private readonly deps: WorkflowCoordinatorDeps) {}
-
-  get payloadResolver(): TaskPayloadResolver {
-    return { resolve: (task) => this.resolvePayload(task) };
-  }
 
   get hooks(): TaskQueueHooks {
     return {

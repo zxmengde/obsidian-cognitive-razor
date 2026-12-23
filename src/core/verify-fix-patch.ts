@@ -63,8 +63,14 @@ export type VerifyFixApplyOutcome =
       conflict: true;
     };
 
-function countNewlines(text: string): number {
-  return (text.match(/\r\n|\n|\r/g) ?? []).length;
+/** 统计 [0, end) 内的换行数；\r\n 算一次。逐字符计数，长正文不产生匹配数组或切片。 */
+function countNewlines(text: string, end = text.length): number {
+  let count = 0;
+  for (let index = 0; index < end; index++) {
+    const code = text.charCodeAt(index);
+    if (code === 10 || (code === 13 && (index + 1 >= end || text.charCodeAt(index + 1) !== 10))) count++;
+  }
+  return count;
 }
 
 /**
@@ -192,7 +198,7 @@ export function validateAndAnchorPatches(
     }
 
     occupiedRanges.push({ start: startOffset, end: endOffset });
-    const lineNumber = parts.bodyStartLineOffset + countNewlines(body.slice(0, startOffset)) + 1;
+    const lineNumber = parts.bodyStartLineOffset + countNewlines(body, startOffset) + 1;
     results.push({
       ...base,
       status: "ready",

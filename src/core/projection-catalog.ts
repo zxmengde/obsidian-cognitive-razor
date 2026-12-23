@@ -1,5 +1,4 @@
 import type { CRType } from "../types";
-import type { ProjectionId } from "../types/projection-id";
 
 /** Semantic renderers for structured object arrays in Markdown projections. */
 export type MarkdownArrayProjection =
@@ -42,32 +41,3 @@ export const MARKDOWN_ARRAY_PROJECTIONS: Readonly<Record<string, MarkdownArrayPr
 export function getMarkdownArrayProjection(fieldName: string): MarkdownArrayProjection | undefined {
   return MARKDOWN_ARRAY_PROJECTIONS[fieldName];
 }
-
-export type { ProjectionId } from "../types/projection-id";
-
-export interface ProjectionDefinition {
-  readonly id: ProjectionId;
-  /** Durable facts read by the projection; these are not workflow stages. */
-  readonly inputFacts: readonly string[];
-  readonly outputStore: string;
-  readonly trigger: "manual" | "upstream-change";
-  readonly dependsOn: readonly ProjectionId[];
-}
-
-/** Derived jobs have an explicit boundary and never become workflow stages. */
-export const PROJECTION_CATALOG: readonly ProjectionDefinition[] = [
-  {
-    id: "index",
-    inputFacts: ["vault-note-frontmatter", "vault-note-body", "embedding-config"],
-    outputStore: "vector-index",
-    trigger: "manual",
-    dependsOn: [],
-  },
-  {
-    id: "duplicates",
-    inputFacts: ["vector-index", "duplicate-detection-setting"],
-    outputStore: "duplicate-pairs",
-    trigger: "upstream-change",
-    dependsOn: ["index"],
-  },
-];

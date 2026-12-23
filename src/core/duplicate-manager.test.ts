@@ -37,7 +37,7 @@ function createStorage(
 function createManager(
   storage: FileStorage,
   vectorIndex: VectorIndex = {
-    getVectorsByType: async () => ok([]),
+    getReadonlyVectorsByType: async () => ok([]),
   } as unknown as VectorIndex,
   settingsStore: SettingsStore = {
     getSettings: () => ({ similarityThreshold: 0.85 }),
@@ -94,7 +94,7 @@ describe("DuplicateManager current store contract", () => {
     const storage = createStorage(files);
     const embedding = [0.5773502691896258, 0.5773502691896258, 0.5773502691896258];
     const vectors = {
-      getVectorsByType: async (type: string) => ok(type === "entity"
+      getReadonlyVectorsByType: async (type: string) => ok(type === "entity"
         ? ["a", "b"].map((id) => ({ id, type, embedding })) : []),
     } as unknown as VectorIndex;
     const manager = createManager(storage, vectors);
@@ -222,11 +222,11 @@ describe("DuplicateManager current store contract", () => {
 
   it("runs concurrent same-type refreshes without silently skipping either request", async () => {
     const files = new Map<string, string>();
-    const getVectorsByType = vi.fn(async () => ok([
+    const getReadonlyVectorsByType = vi.fn(async () => ok([
       { id: "a", embedding: [1, 0] },
       { id: "b", embedding: [1, 0] },
     ]));
-    const manager = createManager(createStorage(files), { getVectorsByType } as unknown as VectorIndex);
+    const manager = createManager(createStorage(files), { getReadonlyVectorsByType } as unknown as VectorIndex);
     expect((await manager.initialize()).ok).toBe(true);
 
     const [first, second] = await Promise.all([
@@ -236,7 +236,7 @@ describe("DuplicateManager current store contract", () => {
 
     expect(first).toEqual(ok(1));
     expect(second).toEqual(ok(1));
-    expect(getVectorsByType).toHaveBeenCalledTimes(2);
+    expect(getReadonlyVectorsByType).toHaveBeenCalledTimes(2);
     expect(manager.getPendingPairs().map((pair) => pair.id)).toEqual(["a--b"]);
   });
 
@@ -249,19 +249,19 @@ describe("DuplicateManager current store contract", () => {
         { id: "e", embedding: [1, 0] },
       ],
     };
-    const getVectorsByType = vi.fn(async (type: keyof typeof vectorsByType) => (
+    const getReadonlyVectorsByType = vi.fn(async (type: keyof typeof vectorsByType) => (
       ok(vectorsByType[type] ?? [])
     ));
     const manager = createManager(
       createStorage(files),
-      { getVectorsByType } as unknown as VectorIndex,
+      { getReadonlyVectorsByType } as unknown as VectorIndex,
     );
     expect((await manager.initialize()).ok).toBe(true);
 
     const result = await manager.rebuildFromIndex();
 
     expect(result).toEqual(ok(3));
-    expect(getVectorsByType).toHaveBeenCalledTimes(5);
+    expect(getReadonlyVectorsByType).toHaveBeenCalledTimes(5);
     const persisted = JSON.parse(files.get(STORE_PATH) as string) as DuplicatePairsStore;
     expect(persisted.pairs.map((pair) => [pair.id, pair.status])).toEqual([
       ["c--d", "dismissed"],
@@ -285,7 +285,7 @@ describe("DuplicateManager current store contract", () => {
     const manager = createManager(
       createStorage(files),
       {
-        getVectorsByType: async () => ok([
+        getReadonlyVectorsByType: async () => ok([
           { id: "a", embedding: [1, 0] },
           { id: "b", embedding: [1, 0] },
           { id: "c", embedding: [0, 1] },
@@ -306,7 +306,7 @@ describe("DuplicateManager current store contract", () => {
     const manager = createManager(
       createStorage(files, failWrites),
       {
-        getVectorsByType: async (type: string) => ok(type === "entity"
+        getReadonlyVectorsByType: async (type: string) => ok(type === "entity"
           ? [{ id: "x", embedding: [1, 0] }, { id: "y", embedding: [1, 0] }]
           : []),
       } as unknown as VectorIndex,

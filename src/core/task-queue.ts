@@ -35,7 +35,7 @@ import type { PersistedQueueState } from "../data/queue-state-store";
 import type { TaskRunner } from "./task-runner";
 import { resolveTaskModelSnapshot } from "./task-model-resolver";
 import { getStageRole } from "./stage-catalog";
-import { compareQueueOrder, queueTaskIdentity, reduceQueueTask } from "./queue-reducer";
+import { compareQueueOrder, queueTaskIdentity, reduceQueueTask, toHistoryRecord } from "./queue-reducer";
 import { QueueScheduler } from "./queue-scheduler";
 import { TaskExecutionService } from "./task-execution-service";
 import { cloneJson } from "../utils/clone";
@@ -552,6 +552,7 @@ export class TaskQueue {
             this.executionService.release(task.id);
             released += 1;
           }
+          if (task.state === "cancelled") this.releaseTaskContent(task);
         }
         if (released > 0) this.requestSchedule();
       }
@@ -717,6 +718,7 @@ export class TaskQueue {
     this.resultContexts.delete(task.id);
     try { await this.runWorkflowMutation(() => this.workflowPort?.afterComplete?.(clone(task))); }
     catch (cause) { this.logger.warn("TaskQueue", "任务已完成，恢复记录清理失败；下次重载继续清理", { taskId: task.id, cause: String(cause) }); }
+    this.releaseTaskContent(task);
     this.requestSchedule();
     void this.pruneHistory();
     return ok(undefined);
@@ -761,6 +763,13 @@ export class TaskQueue {
     this.requestSchedule();
     void this.pruneHistory();
     return ok(undefined);
+  }
+
+  /** 执行流程持有任务对象本身，因此原地替换字段而不是换一个新对象。 */
+  private releaseTaskContent(task: TaskRecord): void {
+    delete task.result;
+    Object.assign(task, toHistoryRecord(task));
+    this.invalidateSnapshot();
   }
 
   private retainLocalSave(task: TaskRecord, code: string, retry: () => Promise<Result<void>>): void {
@@ -830,7 +839,10 @@ export class TaskQueue {
       } catch (cause) {
         payload = err("E500_INTERNAL_ERROR", "任务恢复器执行失败", cause);
       }
-      if (payload.ok) return ok({ ...clone(persisted), payload: clone(payload.value) } as TaskRecord);
+      if (payload.ok) {
+        const restored = { ...clone(persisted), payload: clone(payload.value) } as TaskRecord;
+        return ok(restored.state === "completed" || restored.state === "cancelled" ? toHistoryRecord(restored) : restored);
+      }
       if (persisted.state === "failed" || persisted.state === "pending" || persisted.state === "running") {
         return payload as Result<TaskRecord>;
       }
@@ -991,7 +1003,6 @@ export class TaskQueue {
 
   private invalidateSnapshot(): void { this.snapshot = undefined; }
 
-  private isTerminal(state: TaskRecord["state"]): boolean { return state === "completed" || state === "failed" || state === "cancelled" || state === "interrupted"; }
   /**
    * Bulk history cleanup keeps "interrupted" rows: they record a request whose
    * outcome is unknown, and the user needs that record to check provider usage

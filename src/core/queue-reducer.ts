@@ -36,6 +36,34 @@ export function reduceQueueTask(task: TaskRecord, action: QueueTaskAction): Resu
   });
 }
 
+/**
+ * 已完成或已取消的记录只用于显示，不会再执行或重试。笔记正文、对话和模型输出
+ * 已经写入笔记或检查点，这里只留下显示和定位要用的字段，避免整段历史常驻内存。
+ */
+export function toHistoryRecord(task: TaskRecord): TaskRecord {
+  const { result: _result, ...record } = task;
+  switch (record.stageId) {
+    case "verify":
+      return { ...record, payload: { ...record.payload, currentContent: "", conversation: undefined } };
+    case "cards":
+      return { ...record, payload: { ...record.payload, body: "" } };
+    case "merge": {
+      const { canonical, redundant, linkRepairPlan } = record.payload;
+      return {
+        ...record,
+        payload: {
+          ...record.payload,
+          canonical: { ...canonical, content: "" },
+          redundant: { ...redundant, content: "" },
+          linkRepairPlan: { ...linkRepairPlan, entries: [] },
+        },
+      };
+    }
+    default:
+      return { ...record, payload: { concept: record.payload.concept } } as TaskRecord;
+  }
+}
+
 /** Stable business identity. A task ID is only a scheduling attempt ID. */
 export function queueTaskIdentity(task: Pick<TaskRecord, "workflowId" | "stageId">): string | undefined {
   if (!task.workflowId || !task.stageId) return undefined;

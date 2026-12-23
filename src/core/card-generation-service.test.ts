@@ -54,7 +54,7 @@ async function fixture(files = new Map<string, string>([[sourcePath, sourceConte
   const settingsStore = { getSettings: () => settings, subscribe: () => () => undefined } as unknown as SettingsStore;
   const queue = new TaskQueue(logger, settingsStore, { fileStorage: storage });
   queues.push(queue);
-  const notes = new NoteRepository({ vault } as App, logger);
+  const notes = new NoteRepository({ vault } as App);
   const service = new CardGenerationService({ storage, settings: settingsStore, notes, queue });
   queue.attachWorkflowPort(service.wrapPort({ resolve: async () => err("E310_INVALID_STATE", "not cards") }));
   expect((await queue.initialize()).ok).toBe(true);

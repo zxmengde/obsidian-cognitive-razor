@@ -78,7 +78,7 @@ async function fixture(files = new Map<string, string>(), failurePoint?: Workflo
   const settingsStore = { getSettings: () => settings, subscribe: () => () => undefined } as unknown as SettingsStore;
   const queue = new TaskQueue(logger, settingsStore, { fileStorage: storage });
   queues.push(queue);
-  const repository = new NoteRepository({ vault } as App, logger);
+  const repository = new NoteRepository({ vault } as App);
   const coordinator = new WorkflowCoordinator({ workflowStore: store, taskQueue: queue, noteRepository: repository, contentRenderer: new ContentRenderer(), settingsStore, logger, failurePoint });
   queue.attachWorkflowPort(coordinator.queuePort);
   const initialized = await queue.initialize();

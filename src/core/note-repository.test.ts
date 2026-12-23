@@ -1,23 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { TFile, type App } from "obsidian";
 import { NoteRepository } from "./note-repository";
-import type { ILogger } from "../types";
 import { generateFrontmatter, generateMarkdownContent } from "./frontmatter-utils";
 import YAML from "yaml";
-
-const logger: ILogger = {
-  debug: () => undefined,
-  info: () => undefined,
-  warn: () => undefined,
-  error: () => undefined,
-};
 
 describe("NoteRepository creation", () => {
   it.each(["EACCES", "EIO"])("preserves a directory stat error before creating a note: %s", async (code) => {
     const failure = Object.assign(new Error("directory unavailable"), { code });
     const adapter = { stat: vi.fn().mockRejectedValue(failure), mkdir: vi.fn().mockResolvedValue(undefined) };
     const create = vi.fn();
-    const repository = new NoteRepository({ vault: { adapter, create } } as unknown as App, logger);
+    const repository = new NoteRepository({ vault: { adapter, create } } as unknown as App);
 
     await expect(repository.create("notes/example.md", "content")).rejects.toBe(failure);
     expect(adapter.mkdir).not.toHaveBeenCalled();
@@ -31,7 +23,7 @@ describe("NoteRepository creation", () => {
     const repository = new NoteRepository({ vault: {
       getAbstractFileByPath: () => file,
       process: async (_file: TFile, update: (value: string) => string) => { content = update(content); },
-    } } as unknown as App, logger);
+    } } as unknown as App);
     await repository.appendCards(file.path, "## 新卡\n答案");
     expect(content).toBe(original + "\n\n## 新卡\n答案\n");
   });
@@ -46,7 +38,7 @@ describe("NoteRepository creation", () => {
         adapter: { stat, mkdir },
         create,
       },
-    } as unknown as App, logger);
+    } as unknown as App);
 
     await repository.create("notes/example.md", "content");
 
@@ -63,7 +55,7 @@ describe("NoteRepository creation", () => {
         },
         create: vi.fn(),
       },
-    } as unknown as App, logger);
+    } as unknown as App);
 
     await expect(repository.create("notes/example.md", "content"))
       .rejects.toThrow("路径不是目录: notes");
@@ -78,7 +70,7 @@ describe("NoteRepository direct writes", () => {
       getAbstractFileByPath: () => file,
       cachedRead: async () => box.content,
       process: async (_file: TFile, update: (value: string) => string) => { box.content = update(box.content); },
-    } } as unknown as App, logger);
+    } } as unknown as App);
     return { repository, box };
   }
   const base = () => generateFrontmatter({ cruid: "id", type: "entity", name: "测试" });
@@ -120,7 +112,7 @@ describe("NoteRepository direct writes", () => {
         content = "snapshot\n用户在原子写入前新增的内容";
         content = update(content);
       },
-    } } as unknown as App, logger);
+    } } as unknown as App);
 
     expect(await repository.replaceIfUnchanged("note.md", "snapshot", "target")).toBe("conflict");
     expect(content).toBe("snapshot\n用户在原子写入前新增的内容");
@@ -138,7 +130,7 @@ describe("NoteRepository direct writes", () => {
 
   it("reports a missing note without recreating it during conditional replacement", async () => {
     const process = vi.fn();
-    const repository = new NoteRepository({ vault: { getAbstractFileByPath: () => null, process } } as unknown as App, logger);
+    const repository = new NoteRepository({ vault: { getAbstractFileByPath: () => null, process } } as unknown as App);
     expect(await repository.replaceIfUnchanged("missing.md", "snapshot", "target")).toBe("missing");
     expect(process).not.toHaveBeenCalled();
   });
@@ -165,7 +157,7 @@ describe("Verify preserves note maturity unless explicitly supplied", () => {
       getAbstractFileByPath: () => file,
       cachedRead: async () => content,
       process: async (_file: TFile, update: (value: string) => string) => { content = update(content); },
-    } } as unknown as App, logger);
+    } } as unknown as App);
     expect(await repository.replaceVerificationReport(file.path, "通过")).toBe("updated");
     expect(YAML.parse(content.split("---")[1]).status).toBe(status);
     const applied = content;

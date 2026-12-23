@@ -10,7 +10,6 @@ import {
   getStageRole,
   getWriteStageDefinitions,
 } from "./stage-catalog";
-import { PROJECTION_CATALOG } from "./projection-catalog";
 import { schemaRegistry } from "./schema-registry";
 
 function readLocaleKey(key: string): unknown {
@@ -82,13 +81,5 @@ describe("StageCatalog contract", () => {
     expect(partOf).toBe("直接所属的系统。");
     expect(partOf).not.toContain("最近上位类");
     expect(partOf).not.toContain("不适用或未知");
-  });
-
-  it("keeps derived projections outside the workflow stage identity", () => {
-    expect(PROJECTION_CATALOG.map((projection) => projection.id)).toEqual(["index", "duplicates"]);
-    expect(PROJECTION_CATALOG.every((projection) => projection.inputFacts.length > 0)).toBe(true);
-    expect(PROJECTION_CATALOG.every((projection) => projection.outputStore.length > 0)).toBe(true);
-    expect(PROJECTION_CATALOG.find((projection) => projection.id === "index")?.dependsOn).toEqual([]);
-    expect(PROJECTION_CATALOG.find((projection) => projection.id === "duplicates")?.dependsOn).toEqual(["index"]);
   });
 });

@@ -22,18 +22,14 @@ export interface ReadonlyConceptVector {
   readonly metadata: Readonly<ConceptVector["metadata"]>;
 }
 
-interface TypeBucket {
-  vectors: ReadonlyConceptVector[];
-  lastAccessedAt: number;
-}
-
 interface LoadedBucket {
   vectors: ReadonlyConceptVector[];
   invalidIds: string[];
 }
 
 const DEFAULT_MODEL = "text-embedding-3-small";
-const BUCKET_TTL_MS = 5 * 60 * 1000;
+/** 最后一次读写结束后，缓存向量再保留多久。 */
+const CACHE_IDLE_MS = 5 * 60 * 1000;
 const VECTOR_READ_BATCH_SIZE = 16;
 const MAX_RECENT_VECTORS = 500;
 const MISSING_FILE_CODES = new Set(["E301_FILE_NOT_FOUND", "E311_NOT_FOUND"]);
@@ -70,7 +66,7 @@ export interface VectorCleanupSummary {
  * Metadata is authoritative; vector files not referenced by it are ignored.
  */
 export class VectorIndex {
-  private readonly buckets = new Map<CRType, TypeBucket>();
+  private readonly buckets = new Map<CRType, ReadonlyConceptVector[]>();
   private readonly recentVectors = new Map<string, ReadonlyConceptVector>();
   private readonly activeReads = new Set<Promise<unknown>>();
 
@@ -80,6 +76,7 @@ export class VectorIndex {
   private contentVersion = 0;
   private mutationActivityVersion = 0;
   private disposed = false;
+  private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private profile: string;
   private model: string;
   private dimension: number | undefined;
@@ -163,15 +160,14 @@ export class VectorIndex {
     return this.enqueueMutation("写入向量", () => this.upsertNow(snapshot));
   }
 
-  /** 用一组已生成的向量替换当前索引；读取会等待整个替换操作结束。 */
+  /**
+   * 用一组已生成的向量替换当前索引；读取会等待整个替换操作结束。
+   * 整库向量体积大，这里不复制：调用方交出 entries 后不得再修改。
+   */
   replaceAll(entries: VectorEntry[]): Promise<Result<number>> {
-    const snapshots = entries.map((entry) => ({
-      ...entry,
-      embedding: [...entry.embedding],
-    }));
     return this.enqueueMutation("重建向量索引", async () => {
       const seenIds = new Set<string>();
-      for (const entry of snapshots) {
+      for (const entry of entries) {
         if (!entry.uid.trim() || seenIds.has(entry.uid)) {
           return err("E101_INVALID_INPUT", `重建索引包含空或重复 UID: ${entry.uid}`);
         }
@@ -180,7 +176,7 @@ export class VectorIndex {
           return err("E101_INVALID_INPUT", "向量必须包含有限且非全零的数值") as Result<number>;
         }
       }
-      return this.replaceAllNow(snapshots);
+      return this.replaceAllNow(entries);
     });
   }
 
@@ -204,25 +200,9 @@ export class VectorIndex {
     return this.trackRead("搜索向量", () => this.searchNow(type, query, topK));
   }
 
-  getVectorsByType(type: CRType): Promise<Result<ConceptVector[]>> {
-    return this.trackRead("读取向量桶", async () => {
-      const bucketResult = await this.ensureBucketLoaded(type);
-      if (!bucketResult.ok) {
-        return bucketResult as Result<ConceptVector[]>;
-      }
-      return ok(bucketResult.value.vectors.map((vector) => this.toConceptVector(vector)));
-    });
-  }
-
   /** 只读访问类型桶缓存，避免重复检测在遍历时逐条复制向量数组。 */
   getReadonlyVectorsByType(type: CRType): Promise<Result<readonly ReadonlyConceptVector[]>> {
-    return this.trackRead("读取只读向量桶", async () => {
-      const bucketResult = await this.ensureBucketLoaded(type);
-      if (!bucketResult.ok) {
-        return bucketResult as Result<readonly ReadonlyConceptVector[]>;
-      }
-      return ok(bucketResult.value.vectors);
-    });
+    return this.trackRead("读取向量桶", () => this.ensureBucketLoaded(type));
   }
 
   getEmbeddingModel(): string {
@@ -454,8 +434,7 @@ export class VectorIndex {
     this.disposePromise = (async () => {
       await Promise.allSettled([...this.activeReads]);
       await this.mutationChain;
-      this.buckets.clear();
-      this.recentVectors.clear();
+      this.releaseCaches();
       this.indexMeta = null;
     })();
     return this.disposePromise;
@@ -592,9 +571,8 @@ export class VectorIndex {
 
     this.indexMeta = nextMeta;
     this.contentVersion++;
-    this.buckets.clear();
-    this.recentVectors.clear();
-    for (const vector of vectors) this.setRecentVector(vector.id, this.toCachedVector(vector));
+    this.releaseCaches();
+    for (const vector of vectors.slice(-MAX_RECENT_VECTORS)) this.setRecentVector(vector.id, this.toCachedVector(vector));
 
     const retainedTargets = new Set(vectors.map((vector) => this.vectorKey(vector.type, vector.id)));
     const obsolete = Object.entries(currentMeta.concepts)
@@ -672,7 +650,7 @@ export class VectorIndex {
 
     const query = Float64Array.from(normalizeVector(embedding));
     const matches: Array<{ vector: ReadonlyConceptVector; similarity: number }> = [];
-    for (const vector of bucketResult.value.vectors) {
+    for (const vector of bucketResult.value) {
       if (this.cruidCache && !this.cruidCache.has(vector.id)) continue;
       const similarity = dotProduct(query, vector.embedding);
       let low = 0;
@@ -702,25 +680,21 @@ export class VectorIndex {
     })));
   }
 
-  private async ensureBucketLoaded(type: CRType): Promise<Result<TypeBucket>> {
+  private async ensureBucketLoaded(type: CRType): Promise<Result<ReadonlyConceptVector[]>> {
     while (!this.disposed) {
       await this.mutationChain;
       if (this.disposed) {
         return this.stopped();
       }
 
-      this.evictStaleBuckets();
       const cached = this.buckets.get(type);
-      if (cached) {
-        cached.lastAccessedAt = Date.now();
-        return ok(cached);
-      }
+      if (cached) return ok(cached);
 
       const loadVersion = this.contentVersion;
       const activityVersion = this.mutationActivityVersion;
       const loaded = await this.loadVectorsByType(type);
       if (!loaded.ok) {
-        return loaded as Result<TypeBucket>;
+        return loaded as Result<ReadonlyConceptVector[]>;
       }
       if (this.disposed) {
         return this.stopped();
@@ -737,7 +711,7 @@ export class VectorIndex {
           loadVersion,
         );
         if (!pruneResult.ok) {
-          return pruneResult as Result<TypeBucket>;
+          return pruneResult as Result<ReadonlyConceptVector[]>;
         }
         if (!pruneResult.value) {
           continue;
@@ -750,12 +724,8 @@ export class VectorIndex {
       for (const vector of loaded.value.vectors) {
         this.setRecentVector(vector.id, vector);
       }
-      const bucket: TypeBucket = {
-        vectors: loaded.value.vectors,
-        lastAccessedAt: Date.now(),
-      };
-      this.buckets.set(type, bucket);
-      return ok(bucket);
+      this.buckets.set(type, loaded.value.vectors);
+      return ok(loaded.value.vectors);
     }
     return this.stopped();
   }
@@ -890,8 +860,7 @@ export class VectorIndex {
     this.dimensionConfigured = dimension !== undefined;
     this.indexMeta = emptyMeta;
     this.contentVersion++;
-    this.buckets.clear();
-    this.recentVectors.clear();
+    this.releaseCaches();
     await this.cleanupVectorFiles(previousEntries, "清理不兼容的旧索引");
     this.logger?.info("VectorIndex", "向量索引已重置", {
       profile,
@@ -931,6 +900,7 @@ export class VectorIndex {
         return err("E500_INTERNAL_ERROR", `${operationName}失败`, error);
       } finally {
         this.mutationActivityVersion++;
+        this.scheduleIdleRelease();
       }
     };
     const resultPromise = this.mutationChain.then(run, run);
@@ -956,11 +926,26 @@ export class VectorIndex {
       }
     })();
     this.activeReads.add(promise);
-    void promise.then(
-      () => this.activeReads.delete(promise),
-      () => this.activeReads.delete(promise),
-    );
+    void promise.then(() => {
+      this.activeReads.delete(promise);
+      this.scheduleIdleRelease();
+    });
     return promise;
+  }
+
+  /** 每次读写结束后重新计时；闲置期满释放全部缓存，下次使用再从磁盘读取。 */
+  private scheduleIdleRelease(): void {
+    clearTimeout(this.idleTimer);
+    this.idleTimer = undefined;
+    if (this.disposed || (this.buckets.size === 0 && this.recentVectors.size === 0)) return;
+    this.idleTimer = setTimeout(() => this.releaseCaches(), CACHE_IDLE_MS);
+  }
+
+  private releaseCaches(): void {
+    clearTimeout(this.idleTimer);
+    this.idleTimer = undefined;
+    this.buckets.clear();
+    this.recentVectors.clear();
   }
 
   private validateEmbedding(embedding: number[]): Result<void> {
@@ -1023,13 +1008,12 @@ export class VectorIndex {
     if (!bucket) {
       return;
     }
-    const existingIndex = bucket.vectors.findIndex((candidate) => candidate.id === vector.id);
+    const existingIndex = bucket.findIndex((candidate) => candidate.id === vector.id);
     if (existingIndex >= 0) {
-      bucket.vectors[existingIndex] = cached;
+      bucket[existingIndex] = cached;
     } else {
-      bucket.vectors.push(cached);
+      bucket.push(cached);
     }
-    bucket.lastAccessedAt = Date.now();
   }
 
   private invalidateEntryCaches(uid: string, type: CRType, previousType?: CRType): void {
@@ -1103,15 +1087,6 @@ export class VectorIndex {
     }
   }
 
-  private evictStaleBuckets(): void {
-    const cutoff = Date.now() - BUCKET_TTL_MS;
-    for (const [type, bucket] of this.buckets) {
-      if (bucket.lastAccessedAt < cutoff) {
-        this.buckets.delete(type);
-      }
-    }
-  }
-
   private setRecentVector(uid: string, vector: ReadonlyConceptVector): void {
     if (this.recentVectors.has(uid)) {
       this.recentVectors.delete(uid);
@@ -1129,15 +1104,6 @@ export class VectorIndex {
       id: vector.id,
       type: vector.type,
       embedding: Float64Array.from(vector.embedding),
-      metadata: { ...vector.metadata },
-    };
-  }
-
-  private toConceptVector(vector: ReadonlyConceptVector): ConceptVector {
-    return {
-      id: vector.id,
-      type: vector.type,
-      embedding: Array.from(vector.embedding),
       metadata: { ...vector.metadata },
     };
   }

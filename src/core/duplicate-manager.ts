@@ -192,9 +192,7 @@ export class DuplicateManager {
         .filter((pair) => pair.status === "dismissed")
         .map((pair) => pair.id),
     );
-    const vectorsResult = this.vectorIndex.getReadonlyVectorsByType
-      ? await this.vectorIndex.getReadonlyVectorsByType(type)
-      : await this.vectorIndex.getVectorsByType(type);
+    const vectorsResult = await this.vectorIndex.getReadonlyVectorsByType(type);
     if (!vectorsResult.ok) return vectorsResult as Result<number>;
     if (this.disposed) return err("E310_INVALID_STATE", "重复管理器已停止");
 
@@ -392,9 +390,7 @@ export class DuplicateManager {
       if (this.disposed) {
         return err("E310_INVALID_STATE", "重复管理器已停止");
       }
-      const vectorsResult = this.vectorIndex.getReadonlyVectorsByType
-        ? await this.vectorIndex.getReadonlyVectorsByType(type)
-        : await this.vectorIndex.getVectorsByType(type);
+      const vectorsResult = await this.vectorIndex.getReadonlyVectorsByType(type);
       if (!vectorsResult.ok) return vectorsResult as Result<number>;
       const vectors = vectorsResult.value;
       for (let first = 0; first < vectors.length; first += 1) {

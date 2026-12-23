@@ -1,5 +1,5 @@
 import { App, TFile } from "obsidian";
-import type { ILogger, CRFrontmatter } from "../types";
+import type { CRFrontmatter } from "../types";
 import { extractFrontmatter, generateMarkdownContent } from "./frontmatter-utils";
 import { VERIFY_END, VERIFY_START } from "./verification-report";
 
@@ -10,13 +10,7 @@ function bodyForGeneration(body: string): string {
 }
 
 export class NoteRepository {
-  private readonly app: App;
-  private readonly logger: ILogger;
-
-  constructor(app: App, logger: ILogger) {
-    this.app = app;
-    this.logger = logger;
-  }
+  constructor(private readonly app: App) {}
 
   async readByPath(path: string): Promise<string> {
     const file = this.app.vault.getAbstractFileByPath(path);

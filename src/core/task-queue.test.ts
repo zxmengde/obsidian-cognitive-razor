@@ -625,7 +625,7 @@ describe("TaskQueue runtime model", () => {
     expect(run.mock.calls[0]?.[1]).toMatchObject({ attemptReason: "initial", modelSnapshot: { model: "write-model" } });
     expect(run.mock.calls[1]?.[1]).toMatchObject({ attemptReason: "manual-retry", modelSnapshot: { model: "write-model" } });
     await vi.waitFor(() => expect(queue.getTask(id)?.state).toBe("completed"));
-    expect(queue.getTask(id)?.result).toEqual({ content: "recovered" });
+    expect(events.find((event) => event.type === "task-completed")).toMatchObject({ task: { id, result: { content: "recovered" } } });
     expect(queue.getTask(id)?.id).toBe(id);
     expect(events.filter((event) => event.type === "task-retried")).toHaveLength(1);
     expect(run).toHaveBeenCalledTimes(2);
@@ -645,6 +645,8 @@ describe("TaskQueue runtime model", () => {
       createLogger(),
       createSettingsStore({ taskTimeoutMs: 1000 }),
     );
+    const completedResults: unknown[] = [];
+    queue.subscribe((event) => { if (event.type === "task-completed") completedResults.push(event.task.result); });
     queue.setTaskRunner(createRunner(run, vi.fn()));
 
     const id = await enqueue(queue, createWriteTask("retry-after-timeout"));
@@ -662,7 +664,7 @@ describe("TaskQueue runtime model", () => {
 
     finishSecond(ok({ content: "fresh" }));
     await vi.waitFor(() => expect(queue.getTask(id)?.state).toBe("completed"));
-    expect(queue.getTask(id)?.result).toEqual({ content: "fresh" });
+    expect(completedResults).toEqual([{ content: "fresh" }]);
     await queue.dispose();
   });
 
@@ -888,10 +890,39 @@ it("keeps native continuation in the workflow commit and out of queue history/ev
   await vi.waitFor(() => expect(queue.getTask(id)?.state).toBe("completed"));
   expect(beforeComplete).toHaveBeenCalledOnce();
   expect(run).toHaveBeenCalledOnce();
-  expect(queue.getTask(id)?.result).not.toHaveProperty("responsesOutput");
+  expect(events.find((event) => (event as QueueEvent).type === "task-completed"))
+    .toMatchObject({ task: { result: { phaseResult: { definition: "synthetic" } } } });
   expect(JSON.stringify(events)).not.toContain("SYNTHETIC_OPAQUE_STATE");
   expect([...files.values()].join("")).not.toContain("SYNTHETIC_OPAQUE_STATE");
   unsubscribe();
+  await queue.dispose();
+});
+
+it("releases note text, conversation and output once a task can no longer run", async () => {
+  const body = "SYNTHETIC_NOTE_BODY";
+  const queue = new TaskQueue(createLogger(), createSettingsStore({ concurrency: 1 }));
+  const verify = (nodeId: string): NewTaskRecord<"verify"> => ({
+    nodeId, workflowId: `workflow-${nodeId}`, stageId: "verify", noteTitle: nodeId, filePath: `${nodeId}.md`,
+    payload: { filePath: `${nodeId}.md`, currentContent: body, noteType: "domain", conversation: { history: [{ role: "user", content: body }] } },
+  });
+  const run = vi.fn()
+    .mockResolvedValueOnce(ok({ report: body }))
+    .mockResolvedValueOnce(err("E204_PROVIDER_ERROR", "temporary"));
+  queue.setTaskRunner(createRunner(run));
+  const completed = await enqueue(queue, verify("completed"));
+  const failed = await enqueue(queue, verify("failed"));
+  await vi.waitFor(() => expect(queue.getTask(failed)?.state).toBe("failed"));
+  await queue.pauseDurably();
+  const cancelled = await enqueue(queue, verify("cancelled"));
+  await expect(queue.cancelDurably(cancelled)).resolves.toEqual(ok(true));
+
+  expect(run.mock.calls[0]?.[0]).toMatchObject({ payload: { currentContent: body } });
+  for (const [id, name] of [[completed, "completed"], [cancelled, "cancelled"]]) {
+    expect(JSON.stringify(queue.getTask(id))).not.toContain(body);
+    expect(queue.getTask(id)).toMatchObject({ noteTitle: name, payload: { filePath: `${name}.md`, noteType: "domain" } });
+  }
+  // 失败的任务还能重试，输入必须保留。
+  expect(queue.getTask(failed)).toMatchObject({ payload: { currentContent: body } });
   await queue.dispose();
 });
 

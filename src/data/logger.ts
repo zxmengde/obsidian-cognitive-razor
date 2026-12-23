@@ -2,7 +2,6 @@
 
 import type { ILogger, LogLevel } from "../types";
 
-
 /** 日志条目接口 */
 interface LogEntry {
   /** ISO 8601 格式时间戳 */
@@ -23,6 +22,12 @@ interface LogEntry {
     message: string;
     stack?: string;
   };
+}
+
+const textEncoder = new TextEncoder();
+
+function byteLength(text: string): number {
+  return textEncoder.encode(text).length;
 }
 
 /** 日志级别优先级 */
@@ -52,8 +57,6 @@ function formatShortTime(isoString: string): string {
   const ms = date.getMilliseconds().toString().padStart(3, "0");
   return `${hours}:${minutes}:${seconds}.${ms}`;
 }
-
-
 
 const STACK_SENSITIVE_KEYS = ["apikey", "token", "secret", "authorization", "password", "api_key"];
 const MAX_CONTEXT_DEPTH = 8;
@@ -164,16 +167,6 @@ export function sanitizeContext(context: Record<string, unknown>): Record<string
   return sanitizeValue(context, new Set(), 0) as Record<string, unknown>;
 }
 
-/**
- * 对错误堆栈中可能包含的敏感信息进行脱敏
- * @param stack 错误堆栈字符串
- * @returns 脱敏后的堆栈字符串
- */
-function sanitizeStack(stack: string): string {
-  return sanitizeText(stack);
-}
-
-
 /** Logger 实现类 */
 export class Logger implements ILogger {
   private logBuffer: string[] = [];
@@ -271,7 +264,7 @@ export class Logger implements ILogger {
 
     const logLine = this.formatLogEntry(startEntry);
     this.logBuffer.push(logLine);
-    this.currentSize += new TextEncoder().encode(logLine + "\n").length;
+    this.currentSize += byteLength(logLine) + 1;
     
     this.scheduleWrite();
   }
@@ -328,7 +321,7 @@ export class Logger implements ILogger {
       if (existingContent) {
         const lines = existingContent.split("\n").filter(line => line.trim());
         this.logBuffer = [...lines, ...this.logBuffer];
-        this.currentSize = new TextEncoder().encode(this.logBuffer.join("\n")).length;
+        this.currentSize = byteLength(existingContent);
 
         if (this.currentSize > this.maxLogSize) {
           this.rotateLog(0);
@@ -397,12 +390,12 @@ export class Logger implements ILogger {
       entry.error = {
         name: error.name,
         message: sanitizeText(error.message),
-        stack: error.stack ? sanitizeStack(error.stack) : undefined,
+        stack: error.stack ? sanitizeText(error.stack) : undefined,
       };
     }
 
     const logLine = this.formatLogEntry(entry);
-    const logLineSize = new TextEncoder().encode(logLine + "\n").length;
+    const logLineSize = byteLength(logLine) + 1;
 
     if (this.currentSize + logLineSize > this.maxLogSize) {
       this.rotateLog(logLineSize);
@@ -457,19 +450,15 @@ export class Logger implements ILogger {
     return parts.length > 0 ? `{${parts.join(", ")}}` : "";
   }
 
-
-
-  /** 循环日志 */
+  /** 丢弃最旧的日志，并多腾出一成空间，避免写满后每条日志都触发一次轮转。 */
   private rotateLog(newEntrySize: number): void {
-    const targetSize = this.maxLogSize - newEntrySize;
-    
-    while (this.logBuffer.length > 0 && this.currentSize > targetSize) {
-      const removedLine = this.logBuffer.shift();
-      if (removedLine) {
-        const removedSize = new TextEncoder().encode(removedLine + "\n").length;
-        this.currentSize -= removedSize;
-      }
+    const targetSize = this.maxLogSize * 0.9 - newEntrySize;
+    let removed = 0;
+    while (removed < this.logBuffer.length && this.currentSize > targetSize) {
+      this.currentSize -= byteLength(this.logBuffer[removed]) + 1;
+      removed++;
     }
+    this.logBuffer.splice(0, removed);
   }
 
   /** 防抖调度写入：合并高频日志的 I/O 操作 */

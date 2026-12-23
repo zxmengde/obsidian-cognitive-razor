@@ -75,7 +75,7 @@ function fixture(options: FixtureOptions = {}) {
       })),
     })) },
   };
-  const repository = new NoteRepository(app as never, logger);
+  const repository = new NoteRepository(app as never);
   const noteRepository = {
     replaceIfUnchanged: vi.fn(repository.replaceIfUnchanged.bind(repository)),
   };

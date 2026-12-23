@@ -405,7 +405,7 @@ describe("VectorIndex 当前持久化契约", () => {
     const index = createIndex(harness);
     expect((await index.load()).ok).toBe(true);
 
-    const result = await index.getVectorsByType("domain");
+    const result = await index.getReadonlyVectorsByType("domain");
 
     expect(result).toMatchObject({ ok: true, value: [{ id: "good" }] });
     expect(harness.getMeta()?.concepts).toEqual({ good: { type: "domain" } });
@@ -425,7 +425,7 @@ describe("VectorIndex 当前持久化契约", () => {
       err("E302_PERMISSION_DENIED", "temporarily unreadable"),
     );
 
-    const result = await index.getVectorsByType("domain");
+    const result = await index.getReadonlyVectorsByType("domain");
 
     expect(result).toMatchObject({ ok: false, error: { code: "E302_PERMISSION_DENIED" } });
     expect(harness.getMeta()?.concepts).toEqual({ keep: { type: "domain" } });
@@ -527,7 +527,7 @@ describe("VectorIndex 当前持久化契约", () => {
     };
     harness.controls.failNextMetaWrite = true;
 
-    const reading = index.getVectorsByType("domain");
+    const reading = index.getReadonlyVectorsByType("domain");
     await readStarted.promise;
     const upsert = index.upsert({
       uid: "same",
@@ -542,7 +542,7 @@ describe("VectorIndex 当前持久化契约", () => {
     expect(await upsert).toMatchObject({ ok: false, error: { code: "E303_DISK_FULL" } });
     expect(await reading).toMatchObject({
       ok: true,
-      value: [{ id: "same", embedding: [1, 0, 0] }],
+      value: [{ id: "same", embedding: Float64Array.from([1, 0, 0]) }],
     });
     expect(readCount).toBe(3);
   });
@@ -744,6 +744,31 @@ describe("VectorIndex 当前持久化契约", () => {
     expect(harness.vectors.has(vectorKey("theory", "new"))).toBe(false);
   });
 
+  it("闲置期满释放缓存向量，再次读取时从磁盘重新加载", async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = createStorage(createMeta({ node: { type: "domain" } }), [createVector("node")]);
+      const index = createIndex(harness);
+      expect((await index.load()).ok).toBe(true);
+      const read = () => index.getReadonlyVectorsByType("domain");
+      expect((await read()).ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(4 * 60 * 1000);
+      expect((await read()).ok).toBe(true);
+      // 第二次读取命中缓存，并把释放时间向后推。
+      await vi.advanceTimersByTimeAsync(4 * 60 * 1000);
+      expect((await read()).ok).toBe(true);
+      expect(harness.mocks.readVectorFile).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(await read()).toMatchObject({ ok: true, value: [{ id: "node" }] });
+      expect(harness.mocks.readVectorFile).toHaveBeenCalledTimes(2);
+
+      await index.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("dispose 等待已开始的写入并拒绝后续工作", async () => {
     const harness = createStorage(createMeta());
     const index = createIndex(harness);
@@ -785,7 +810,7 @@ describe("VectorIndex 当前持久化契约", () => {
       await releaseRead.promise;
     };
 
-    const reading = index.getVectorsByType("domain");
+    const reading = index.getReadonlyVectorsByType("domain");
     await readStarted.promise;
     let disposed = false;
     const disposal = index.dispose().then(() => {

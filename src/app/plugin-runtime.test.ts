@@ -454,10 +454,29 @@ describe("PluginRuntime generated-note indexing feedback", () => {
     try {
       await expect(coordinator.hooks.resolveAppliedCompletion!(task)).resolves.toEqual(ok({}));
       expect(embed).toHaveBeenCalledExactlyOnceWith("node-id");
-      expect(warning).toHaveBeenCalledExactlyOnceWith("「测试笔记」已生成，但自动向量化未完成。请到设置 → 维护与备份 → 扫描缺失向量，为该笔记生成向量（可能产生 API 费用）。");
+      expect(warning).toHaveBeenCalledExactlyOnceWith("「测试笔记」已保存，但自动向量化未完成。请到设置 → 维护与备份 → 扫描缺失向量，为该笔记生成向量（可能产生 API 费用）。");
       await expect(coordinator.hooks.resolveAppliedCompletion!(task)).resolves.toEqual(ok({}));
       expect(embed).toHaveBeenCalledOnce();
       expect(warning).toHaveBeenCalledOnce();
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it.each([
+    ["partial failure", async () => ok({ indexed: 0, failed: 1 }), 1],
+    ["rejection", async () => { throw new Error("synthetic"); }, 1],
+    ["success", async () => ok({ indexed: 1, failed: 0 }), 0],
+  ] as const)("reports a stale vector after an applied edit: %s", async (_name, reindex, warnings) => {
+    stubSuccessfulServices();
+    const warning = vi.spyOn(feedback, "showWarning").mockImplementation(() => undefined);
+    const runtime = createRuntime();
+    await runtime.start();
+    try {
+      vi.spyOn(runtime, "rebuildSemanticNote").mockImplementation(reindex);
+      await (runtime as unknown as { reindexModifiedNote(path: string): Promise<void> }).reindexModifiedNote("C/局部修订.md");
+      expect(warning).toHaveBeenCalledTimes(warnings);
+      if (warnings) expect(warning.mock.calls[0][0]).toContain("「局部修订」已保存");
     } finally {
       await runtime.dispose();
     }

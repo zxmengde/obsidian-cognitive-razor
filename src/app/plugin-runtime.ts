@@ -1,5 +1,4 @@
-import { showWarning } from "../ui/feedback";
-import { showActionFeedback } from "../ui/feedback";
+import { showActionFeedback, showWarning } from "../ui/feedback";
 import { notifyTaskOutcomes } from "../ui/task-outcome";
 import { CardGenerationService } from "../core/card-generation-service";
 import { MergeDraftGenerationService } from "../core/merge-draft-generation-service";
@@ -154,6 +153,18 @@ export class PluginRuntime {
     return this.getSemanticIndexPort().embedOneSemanticIndex(cruid);
   }
 
+  /** 正文已写回，向量没跟上只影响查重；提示用户补建，不把修改判为失败。 */
+  private async reindexModifiedNote(filePath: string): Promise<void> {
+    const result = await this.rebuildSemanticNote(filePath).catch((error: unknown) => err("E500_INTERNAL_ERROR", "更新笔记向量失败", error));
+    if (result.ok && result.value.failed === 0) return;
+    if (!result.ok) this.logger.warn("PluginRuntime", "修改后更新向量失败", { filePath, code: result.error.code });
+    this.warnIndexingFailed(filePath.slice(filePath.lastIndexOf("/") + 1).replace(/\.md$/, ""));
+  }
+
+  private warnIndexingFailed(noteTitle: string): void {
+    if (!this.disposed) showWarning(this.i18n.format("workbench.notifications.indexingFailed", { noteTitle }));
+  }
+
   async start(): Promise<void> {
     if (this.isReady) {
       return;
@@ -296,7 +307,7 @@ export class PluginRuntime {
     this.workflowStore = new WorkflowStore(this.fileStorage, this.logger);
     this.requireSuccess(await this.workflowStore.initialize(), "加载工作流恢复数据失败");
 
-    const noteRepository = new NoteRepository(this.app, this.logger);
+    const noteRepository = new NoteRepository(this.app);
     this.duplicateMergeService = new DuplicateMergeService({
       app: this.app,
       fileStorage: this.fileStorage,
@@ -322,9 +333,7 @@ export class PluginRuntime {
       settingsStore: this.settingsStore,
       logger: this.logger,
       indexNote: (cruid) => this.semanticIndexRebuilder.embedOne(cruid),
-      onIndexingFailed: (noteTitle) => {
-        if (!this.disposed) showWarning(this.i18n.format("workbench.notifications.indexingFailed", { noteTitle }));
-      },
+      onIndexingFailed: (noteTitle) => this.warnIndexingFailed(noteTitle),
     });
     this.cardGeneration = new CardGenerationService({ storage: this.fileStorage, settings: this.settingsStore, notes: noteRepository, queue: this.taskQueue });
     this.mergeDraftGeneration = new MergeDraftGenerationService({ storage: this.fileStorage, settings: this.settingsStore, queue: this.taskQueue, merge: this.duplicateMergeService });
@@ -379,7 +388,7 @@ export class PluginRuntime {
       logger: this.logger,
       onAfterBodyModified: (filePath) => {
         if (this.settingsStore.getSettings().enableSemanticIndexing) {
-          void this.rebuildSemanticNote(filePath);
+          void this.reindexModifiedNote(filePath);
         }
       },
     });

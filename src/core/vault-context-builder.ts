@@ -17,14 +17,15 @@ const MAX_PARENT_NOTES = 2;
 const MAX_PARENT_EXCERPT_CHARS = 550;
 const MAX_EXISTING_NAMES = 60;
 
-/** 取一个二级标题下的完整正文；标题按候选顺序匹配，都没有时返回空串。 */
-function readSection(body: string, headings: readonly string[]): string {
-  const sections = body.split(/^##[ \t]+/m).slice(1);
-  for (const heading of headings) {
-    const section = sections.find((item) => item.split(/\r?\n/, 1)[0].trim() === heading);
-    if (section) return section.slice(section.split(/\r?\n/, 1)[0].length).trim();
+/** 按二级标题切分正文（换行已统一为 \n）；同名标题取第一个。 */
+function readSections(body: string): Map<string, string> {
+  const sections = new Map<string, string>();
+  for (const section of body.split(/^##[ \t]+/m).slice(1)) {
+    const lineEnd = section.indexOf("\n");
+    const heading = (lineEnd < 0 ? section : section.slice(0, lineEnd)).trim();
+    if (!sections.has(heading)) sections.set(heading, lineEnd < 0 ? "" : section.slice(lineEnd).trim());
   }
-  return "";
+  return sections;
 }
 
 function clip(text: string, maxChars: number): string {
@@ -35,9 +36,10 @@ function clip(text: string, maxChars: number): string {
 export function extractParentSummaryExcerpt(content: string, maxChars = MAX_PARENT_EXCERPT_CHARS): string {
   const { editableBody } = extractEditableBody(content);
   const body = editableBody.replace(/^#[ \t]+.+$/m, "").replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
-  const definition = readSection(body, ["定义"]);
+  const sections = readSections(body);
+  const definition = sections.get("定义") ?? "";
   // 边界在议题与理论中分别记为「边界条件」「局限性」。
-  const boundary = readSection(body, ["边界", "边界条件", "局限性"]);
+  const boundary = sections.get("边界") ?? sections.get("边界条件") ?? sections.get("局限性") ?? "";
   if (!definition && !boundary) return clip(body, maxChars);
   // 两节共用篇幅：定义过长时仍为边界留出一半。
   const definitionBudget = Math.max(Math.floor(maxChars / 2), maxChars - boundary.length);
