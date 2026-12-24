@@ -79,6 +79,9 @@ interface ChatProtocolDispatchEntry {
   buildBody(request: ChatRequest, webSearch?: ProtocolWebSearchOptions): { body: Record<string, unknown>; contentCount: number };
 }
 
+/** 中转上游的 503 多为瞬时故障，稍等再试；沿用默认的 250 毫秒容易连续撞上同一次故障。 */
+const EMBEDDING_RETRY_BASE_DELAY_MS = 1_000;
+
 /** One entry per chat-capable apiFormat; adding a protocol means adding an adapter and one map entry. */
 const CHAT_PROTOCOL_DISPATCH: Record<Exclude<ProviderApiFormat, "disabled">, ChatProtocolDispatchEntry> = {
   "openai-chat-completions": {
@@ -232,7 +235,7 @@ export class ProviderManager implements ModelGateway {
     });
 
     // 使用 RetryHandler 执行带重试的请求
-    const result = await this.executeWithProviderRetry(
+    const result = await this.executeEmbeddingWithRetry(
       (reason) => this.requestExecutor.executeEmbedRequest(
         url,
         requestBody,
@@ -306,7 +309,7 @@ export class ProviderManager implements ModelGateway {
       requestBody.dimensions = request.dimensions;
     }
 
-    const result = await this.executeWithProviderRetry(
+    const result = await this.executeEmbeddingWithRetry(
       (reason) => this.requestExecutor.executeEmbedBatchRequest(
         url,
         requestBody,
@@ -539,17 +542,39 @@ export class ProviderManager implements ModelGateway {
     return result;
   }
 
-  private executeWithProviderRetry<T>(
+  /**
+   * 嵌入结果可安全重算、单次费用很低，因此 503 直接退避重试；
+   * 生成类请求的 503 仍按结果未知处理，避免重复执行昂贵的生成。
+   */
+  private executeEmbeddingWithRetry<T>(
     operation: (reason: AttemptReason) => Promise<Result<T>>,
     providerId: string,
     label: string,
     signal?: AbortSignal,
     initialReason: AttemptReason = "initial",
   ): Promise<Result<T>> {
+    return this.executeWithProviderRetry(async (reason) => {
+      const result = await operation(reason);
+      if (result.ok || result.error.code !== "E206_PROVIDER_REQUEST_UNCERTAIN") return result;
+      const details = result.error.details as { status?: unknown } | undefined;
+      return details?.status === 503
+        ? err("E204_PROVIDER_ERROR", "嵌入服务暂时不可用 (503)，请稍后重试", details)
+        : result;
+    }, providerId, label, signal, initialReason, EMBEDDING_RETRY_BASE_DELAY_MS);
+  }
+
+  private executeWithProviderRetry<T>(
+    operation: (reason: AttemptReason) => Promise<Result<T>>,
+    providerId: string,
+    label: string,
+    signal?: AbortSignal,
+    initialReason: AttemptReason = "initial",
+    baseDelayMs = PROVIDER_ERROR_CONFIG.baseDelayMs,
+  ): Promise<Result<T>> {
     const configuredMaxAttempts = this.settingsStore.getSettings().providerMaxAttempts;
     let nextReason = initialReason;
     return this.retryHandler.executeWithRetry(() => operation(nextReason), {
-      ...PROVIDER_ERROR_CONFIG,
+      baseDelayMs,
       maxAttempts: configuredMaxAttempts ?? PROVIDER_ERROR_CONFIG.maxAttempts,
       signal,
       onRetry: (nextAttempt, error) => {

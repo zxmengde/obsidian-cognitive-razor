@@ -1118,6 +1118,47 @@ describe("ProviderManager", () => {
     }
   });
 
+  describe("embedding 503", () => {
+    const text = JSON.stringify({ error: { code: null, type: "api_error", message: "503 Service Unavailable: API key authorization state is temporarily unavailable" } });
+    const unavailable = { status: 503, json: {}, text } as never;
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it("recovers by retrying a single and a batch embedding after a short backoff", async () => {
+      const manager = new ProviderManager(createSettingsStore(), createLogger());
+      const success = { status: 200, json: { data: [{ index: 0, embedding: [0.1, 0.2] }], usage: { total_tokens: 2 } }, text: "" } as never;
+      for (const send of [
+        () => manager.embed({ providerId: "provider-1", model: "embed", input: "text" }),
+        () => manager.embedBatch({ providerId: "provider-1", model: "embed", inputs: ["text"] }),
+      ]) {
+        vi.mocked(requestUrl).mockReset().mockResolvedValueOnce(unavailable).mockResolvedValueOnce(success);
+        const pending = send();
+        await vi.advanceTimersByTimeAsync(999);
+        expect(requestUrl).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect((await pending).ok).toBe(true);
+        expect(requestUrl).toHaveBeenCalledTimes(2);
+      }
+    });
+
+    it("gives up after two retries with a plain failure", async () => {
+      vi.mocked(requestUrl).mockResolvedValue(unavailable);
+      const manager = new ProviderManager(createSettingsStore(), createLogger());
+      const pending = manager.embed({ providerId: "provider-1", model: "embed", input: "text" });
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(await pending).toMatchObject({ ok: false, error: { code: "E204_PROVIDER_ERROR", details: { status: 503, providerAttempts: 3 } } });
+      expect(requestUrl).toHaveBeenCalledTimes(3);
+    });
+
+    it.each([502, 504, 524])("still does not replay an embedding whose %s outcome is unknown", async (status) => {
+      vi.mocked(requestUrl).mockResolvedValue({ status, json: {}, text } as never);
+      const manager = new ProviderManager(createSettingsStore(), createLogger());
+      expect(await manager.embed({ providerId: "provider-1", model: "embed", input: "text" }))
+        .toMatchObject({ ok: false, error: { code: "E206_PROVIDER_REQUEST_UNCERTAIN", details: { providerAttempts: 1 } } });
+      expect(requestUrl).toHaveBeenCalledOnce();
+    });
+  });
+
   it.each([
     "",
     "<html><body>503 Service Temporarily Unavailable: overloaded</body></html>",
