@@ -59,7 +59,16 @@
     canonical: mergeSourceBody(preview.canonical.content ?? ''),
     redundant: mergeSourceBody(preview.redundant.content ?? ''),
   } : null);
-  const review = $derived(sources && sources[sourceView] ? reviewMergeSource(sources[sourceView], body) : null);
+  const reviews = $derived(sources ? {
+    canonical: reviewMergeSource(sources.canonical, body),
+    redundant: reviewMergeSource(sources.redundant, body),
+  } : null);
+  const review = $derived(sources?.[sourceView] ? reviews?.[sourceView] : undefined);
+  const missingTotal = $derived(reviews ? reviews.canonical.missingLines + reviews.redundant.missingLines : 0);
+  const missingFactsTotal = $derived(reviews ? reviews.canonical.missingFacts.length + reviews.redundant.missingFacts.length : 0);
+  // 链接以刚核对的范围为准：合并稿生成后，可能又有新笔记链接过来。
+  const linkFiles = $derived(impact?.linkedPaths.length ?? preview?.linkRepairPlan.entries.length ?? 0);
+  const linkCount = $derived(impact?.linkReplacements ?? preview?.linkRepairPlan.replacementCount ?? 0);
 
   /**
    * 第一步：先给出影响范围，不写入任何文件。
@@ -209,7 +218,9 @@
   {#snippet footer()}
     <div class="cr-merge-footer">
       {#if preview}
-        <p class="cr-merge-summary">{ctx.i18n.format('workbench.duplicates.confirmSummary', { keep: keepName, trash: trashName, files: preview.linkRepairPlan.entries.length, links: preview.linkRepairPlan.replacementCount })}</p>
+        <p class="cr-merge-summary">{linkCount > 0
+          ? ctx.i18n.format('workbench.duplicates.confirmSummary', { keep: keepName, trash: trashName, files: linkFiles, links: linkCount })
+          : ctx.i18n.format('workbench.duplicates.confirmSummaryNoLinks', { keep: keepName, trash: trashName })}</p>
       {/if}
       <div class="cr-merge-actions">
         <Button variant="secondary" disabled={confirming} onclick={onclose}>{t.common.cancel}</Button>
@@ -274,12 +285,18 @@
       </section>
     {/if}
   {:else}
+    <p class="cr-merge-check">{missingTotal + missingFactsTotal > 0
+      ? ctx.i18n.format('workbench.duplicates.checkMissing', { lines: missingTotal, facts: missingFactsTotal })
+      : d.checkKept}</p>
     {#if preview.draft.conflicts.length > 0}
       <section class="cr-merge-conflicts" aria-label={d.conflicts}>
         <h4>{d.conflicts}</h4>
+        <p>{d.conflictsHint}</p>
         <ul>{#each preview.draft.conflicts as conflict, index (index)}<li>{conflict}</li>{/each}</ul>
       </section>
     {/if}
+    <details class="cr-merge-details">
+    <summary>{d.editDraft}</summary>
     <div class="cr-merge-review">
       <div class="cr-merge-draft">
         <label>{d.fieldName}<TextInput disabled={confirming || loading} value={name} onchange={(value) => { name = value; }} /></label>
@@ -312,6 +329,7 @@
         </section>
       {/if}
     </div>
+    </details>
   {/if}
   {#if feedback}<InlineAlert level={feedback.level} message={feedback.message} details={feedback.details} {detailsToggleLabels} />{/if}
 </ModalShell>
@@ -341,8 +359,14 @@
   .cr-merge-impact__pending { font-size: var(--cr-font-sm); }
   .cr-merge-generating { padding: var(--cr-space-6) 0; }
   .cr-merge-generating__state { color: var(--cr-text-normal); font-size: var(--cr-font-base); }
-  .cr-merge-conflicts { margin: 0 0 var(--cr-space-4); padding-left: var(--cr-space-3); border-left: 2px solid var(--cr-status-warning); }
+  .cr-merge-conflicts { margin: 0 0 var(--cr-space-4); padding-left: var(--cr-space-3); border-left: 2px solid var(--cr-border); }
+  .cr-merge-conflicts p { margin: 0 0 var(--cr-space-2); font-size: var(--cr-font-sm); }
   .cr-merge-conflicts ul { margin: 0; padding-left: var(--cr-space-4); color: var(--cr-text-normal); font-size: var(--cr-font-sm); line-height: var(--cr-line-height-body); }
+  .cr-merge-check { color: var(--cr-text-normal); }
+  .cr-merge-details summary { padding: var(--cr-space-2) 0; color: var(--cr-text-muted); font-size: var(--cr-font-sm); cursor: pointer; }
+  .cr-merge-details summary:hover { color: var(--cr-text-normal); }
+  .cr-merge-details summary:focus-visible { outline: 2px solid var(--cr-border-focus); outline-offset: 2px; }
+  .cr-merge-details[open] summary { margin-bottom: var(--cr-space-3); }
   .cr-merge-review { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: var(--cr-space-6); align-items: start; }
   .cr-merge-draft { min-width: 0; }
   .cr-merge-source { min-width: 0; display: flex; flex-direction: column; gap: var(--cr-space-2); }

@@ -204,6 +204,31 @@ describe("Merge dialog link fidelity", () => {
     target.remove();
   });
 
+  it("states the outcome up front and keeps differences and draft fields out of the user's way", async () => {
+    const f = fixture();
+    const target = document.body.appendChild(document.createElement("div"));
+    const d = f.context.i18n.messages.workbench.duplicates;
+    const show = async (preview: typeof f.preview, check: () => void) => {
+      const instance = ui.mount(ui.MergeHost, { target, props: { context: f.context, pair: f.pair, initialPreview: preview, onclose: vi.fn(), onsuccess: vi.fn() } });
+      try { ui.flushSync(); check(); } finally { await ui.unmount(instance); }
+    };
+    try {
+      const withBody = (body: string, source: string, conflicts: string[]) => ({ ...f.preview,
+        redundant: { ...f.preview.redundant, content: source }, draft: { ...f.draft, body, conflicts } });
+      await show(withBody("两篇共有的完整内容", "两篇共有的完整内容", ["两篇给出的年份不同"]) as never, () => {
+        expect(document.body.textContent).toContain(d.checkKept);
+        expect(document.body.textContent).toContain("两篇给出的年份不同");
+        expect(document.body.textContent).toContain(d.conflictsHint);
+        expect(document.body.querySelector("details")?.open).toBe(false);
+        expect(document.body.querySelector("details textarea")).not.toBeNull();
+      });
+      await show(withBody("无关正文", "只在旧笔记里出现的一段说明", []) as never, () => {
+        expect(document.body.textContent).toContain(f.context.i18n.format("workbench.duplicates.checkMissing", { lines: 1, facts: 0 }));
+        expect(document.body.textContent).not.toContain(d.conflictsHint);
+      });
+    } finally { target.remove(); }
+  });
+
   it("locks every draft field until the merge commit resolves and restores edits on failure", async () => {
     const f = fixture();
     let rejectCommit!: (reason: unknown) => void;
