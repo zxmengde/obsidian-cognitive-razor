@@ -555,6 +555,45 @@ describe("SemanticIndexRebuilder", () => {
 });
 
 
+describe("overlapping embeddings", () => {
+  it("queues notes that finish while a slow embedding is still running", async () => {
+    const h = createHarness({ "notes/a.md": note("a"), "notes/b.md": note("b"), "notes/c.md": note("c") });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    h.embed.mockImplementationOnce(async () => { await gate; return ok({ embedding: [1, 0, 0] }); });
+
+    const first = h.service.embedOne("a");
+    await vi.waitFor(() => expect(h.embed).toHaveBeenCalledOnce());
+    const waiting = [h.service.embedOne("b"), h.service.embedOne("c"), h.service.embedMissing()] as const;
+    release();
+
+    await expect(first).resolves.toEqual(ok({ indexed: 1, failed: 0 }));
+    await expect(waiting[0]).resolves.toEqual(ok({ indexed: 1, failed: 0 }));
+    await expect(waiting[1]).resolves.toEqual(ok({ indexed: 1, failed: 0 }));
+    // 前面排队的笔记都已有向量，补齐不再重复请求。
+    await expect(waiting[2]).resolves.toMatchObject({ ok: true, value: { indexed: 0, skipped: 3, failed: 0 } });
+    expect(h.embed).toHaveBeenCalledTimes(3);
+  });
+
+  it("drops queued notes when the plugin unloads", async () => {
+    const h = createHarness({ "notes/a.md": note("a"), "notes/b.md": note("b") });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    h.embed.mockImplementationOnce(async () => { await gate; return ok({ embedding: [1, 0, 0] }); });
+    const first = h.service.embedOne("a");
+    await vi.waitFor(() => expect(h.embed).toHaveBeenCalledOnce());
+    const queued = h.service.embedOne("b");
+    const disposing = h.service.dispose();
+    release();
+    await disposing;
+
+    await expect(first).resolves.toMatchObject({ ok: false });
+    await expect(queued).resolves.toMatchObject({ ok: false, error: { code: "E310_INVALID_STATE" } });
+    expect(h.embed).toHaveBeenCalledOnce();
+    expect(h.upsert).not.toHaveBeenCalled();
+  });
+});
+
 describe("single-note vector success is independent of duplicate refresh", () => {
   it.each(["error-result", "exception"])("does not report an already written vector missing after %s", async (failure) => {
     const harness = createHarness({ "notes/a.md": note("a", "Alpha") });

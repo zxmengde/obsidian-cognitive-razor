@@ -122,7 +122,7 @@ export class SemanticIndexRebuilder {
   }
 
   async embedMissing(): Promise<Result<SemanticIndexRepairSummary>> {
-    return this.runTargeted(signal => this.embedMissingInternal(signal), true);
+    return this.runEmbedding(signal => this.embedMissingInternal(signal));
   }
 
   async inspectVectorFiles(): Promise<Result<VectorIndexMaintenanceReport>> {
@@ -217,7 +217,7 @@ export class SemanticIndexRebuilder {
   }
 
   async embedOne(cruid: string): Promise<Result<{ indexed: number; failed: number }>> {
-    return this.runTargeted(signal => this.embedOneInternal(cruid, signal), true);
+    return this.runEmbedding(signal => this.embedOneInternal(cruid, signal));
   }
 
   private async embedOneInternal(cruid: string, signal: AbortSignal): Promise<Result<{ indexed: number; failed: number }>> {
@@ -324,6 +324,12 @@ export class SemanticIndexRebuilder {
       this.activeController = undefined;
     })();
     return this.disposePromise;
+  }
+
+  /** 多篇笔记会同时写完，嵌入又可能耗时数十秒；后到的排队等前一项结束，不判为失败。 */
+  private async runEmbedding<T>(operation: (signal: AbortSignal) => Promise<Result<T>>): Promise<Result<T>> {
+    while (this.activeOperation && !this.disposed) await this.activeOperation.catch(() => undefined);
+    return this.runTargeted(operation, true);
   }
 
   private runTargeted<T>(operation: (signal: AbortSignal) => Promise<Result<T>>, watchSettings = false): Promise<Result<T>> {
