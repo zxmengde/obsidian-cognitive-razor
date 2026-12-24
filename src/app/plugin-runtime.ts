@@ -335,7 +335,13 @@ export class PluginRuntime {
       indexNote: (cruid) => this.semanticIndexRebuilder.embedOne(cruid),
       onIndexingFailed: (noteTitle) => this.warnIndexingFailed(noteTitle),
     });
-    this.cardGeneration = new CardGenerationService({ storage: this.fileStorage, settings: this.settingsStore, notes: noteRepository, queue: this.taskQueue });
+    this.cardGeneration = new CardGenerationService({
+      storage: this.fileStorage, settings: this.settingsStore, notes: noteRepository, queue: this.taskQueue,
+      onPromotionFailed: (noteTitle, cause) => {
+        this.logger.warn("PluginRuntime", "生成卡片时更新笔记状态失败", { noteTitle, cause: cause instanceof Error ? cause.message : cause });
+        if (!this.disposed) showWarning(this.i18n.format("cards.promotionFailed", { noteTitle }));
+      },
+    });
     this.mergeDraftGeneration = new MergeDraftGenerationService({ storage: this.fileStorage, settings: this.settingsStore, queue: this.taskQueue, merge: this.duplicateMergeService });
     this.requireSuccess(this.taskQueue.attachWorkflowPort(this.mergeDraftGeneration.wrapPort(this.cardGeneration.wrapPort(this.workflowCoordinator.queuePort))), "连接任务队列工作流端口失败");
     this.requireSuccess(await this.taskQueue.initialize(), "加载任务队列失败");

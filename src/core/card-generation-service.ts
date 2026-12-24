@@ -5,6 +5,8 @@ import type { SettingsStore } from "../data/settings-store";
 import type { NoteRepository } from "./note-repository";
 import type { TaskQueue, TaskQueueWorkflowPort } from "./task-queue";
 import { captureCardInput, isSafeCardPath } from "./card-generation";
+import { extractFrontmatter } from "./frontmatter-utils";
+import { formatCRTimestamp } from "../utils/date-utils";
 import { generateUUID } from "../data/validator";
 import { resolveTaskModelSnapshot } from "./task-model-resolver";
 
@@ -27,6 +29,7 @@ export class CardGenerationService {
   private readonly completedReceipts = new Set<string>();
   constructor(private readonly deps: {
     storage: FileStorage; settings: SettingsStore; notes: NoteRepository; queue: TaskQueue;
+    onPromotionFailed: (noteTitle: string, cause: unknown) => void;
   }) {}
 
   start(filePath: string): Promise<Result<string>> {
@@ -45,7 +48,8 @@ export class CardGenerationService {
       const settings = this.deps.settings.getSettings();
       const model = resolveTaskModelSnapshot(settings, "cards");
       if (!model.providerId || !model.model || !model.providerSnapshot || model.providerSnapshot.enabled === false) return err("E401_PROVIDER_NOT_CONFIGURED", "请先选择默认服务和聊天模型，或配置记忆卡片的任务覆盖");
-      const captured = captureCardInput(filePath, await this.deps.notes.readByPath(filePath), settings.cardsSourceRoot, settings.cardsTargetRoot);
+      const content = await this.deps.notes.readByPath(filePath);
+      const captured = captureCardInput(filePath, content, settings.cardsSourceRoot, settings.cardsTargetRoot);
       if (!captured.ok) return captured;
       const { nodeId, noteTitle, ...input } = captured.value;
       const id = `cards-${generateUUID()}`;
@@ -53,10 +57,20 @@ export class CardGenerationService {
       if (!saved.ok) return saved;
       if (this.disposed) return err("E310_INVALID_STATE", "卡片服务已停止");
       const queued = await this.deps.queue.enqueueDurably({ workflowId: id, nodeId, stageId: "cards", payload: input, filePath, noteTitle });
-      return queued.ok ? ok(input.targetPath) : queued;
+      if (!queued.ok) return queued;
+      if (extractFrontmatter(content)?.frontmatter.status !== "evergreen") await this.promote(filePath, noteTitle);
+      return ok(input.targetPath);
     } catch (cause) {
       return toErr(cause, "E302_PERMISSION_DENIED", "创建卡片任务失败");
     } finally { this.starting.delete(key); }
+  }
+
+  /** 用户决定制卡即视为笔记已定稿。卡片已入队，改状态失败只提示，不影响制卡。 */
+  private async promote(filePath: string, noteTitle: string): Promise<void> {
+    try {
+      const result = await this.deps.notes.updateFrontmatter(filePath, { status: "evergreen", updated: formatCRTimestamp() });
+      if (typeof result === "string") this.deps.onPromotionFailed(noteTitle, result);
+    } catch (cause) { this.deps.onPromotionFailed(noteTitle, cause); }
   }
 
   wrapPort(workflow: TaskQueueWorkflowPort): TaskQueueWorkflowPort {

@@ -19,6 +19,9 @@ afterEach(async () => { for (const queue of queues.splice(0)) await queue.dispos
 const sourcePath = "C-知识库/数学/测试.md";
 const targetPath = "D-习题库/数学/测试-decks.md";
 const sourceContent = generateMarkdownContent(generateFrontmatter({ cruid: "node", type: "entity", name: "测试" }), "完整知识正文");
+/** 制卡只改源笔记的状态与修改时间，其余逐字保留。 */
+const withoutUpdated = (content: string) => content.replace(/^updated: .*$/m, "updated:");
+const promoted = (content: string) => withoutUpdated(content.replace("status: draft", "status: evergreen"));
 async function fixture(files = new Map<string, string>([[sourcePath, sourceContent]])) {
   const folders = new Set<string>();
   const adapter = {
@@ -55,15 +58,45 @@ async function fixture(files = new Map<string, string>([[sourcePath, sourceConte
   const queue = new TaskQueue(logger, settingsStore, { fileStorage: storage });
   queues.push(queue);
   const notes = new NoteRepository({ vault } as App);
-  const service = new CardGenerationService({ storage, settings: settingsStore, notes, queue });
+  const onPromotionFailed = vi.fn();
+  const service = new CardGenerationService({ storage, settings: settingsStore, notes, queue, onPromotionFailed });
   queue.attachWorkflowPort(service.wrapPort({ resolve: async () => err("E310_INVALID_STATE", "not cards") }));
   expect((await queue.initialize()).ok).toBe(true);
   const run = vi.fn(async (_task: TaskRecord): Promise<Result<Record<string, unknown>>> => ok({ markdown: "## 问题\n答案" }));
   const start = () => queue.setTaskRunner({ run, abort() {} } as unknown as TaskRunner);
-  return { files, service, queue, run, start, settings, folders, adapter, storage };
+  return { files, service, queue, run, start, settings, folders, adapter, storage, notes, onPromotionFailed };
 }
 
 describe("card generation durable flow", () => {
+  it("marks the source note evergreen once the request is accepted, before any card is generated", async () => {
+    const f = await fixture();
+    expect(sourceContent).toContain("status: draft");
+    expect((await f.service.start(sourcePath)).ok).toBe(true);
+    expect(f.run).not.toHaveBeenCalled();
+    expect(withoutUpdated(f.files.get(sourcePath)!)).toBe(promoted(sourceContent));
+    expect(f.onPromotionFailed).not.toHaveBeenCalled();
+  });
+
+  it("leaves the status alone when the request is rejected, and an evergreen note byte for byte", async () => {
+    const rejected = await fixture();
+    rejected.settings.providers.cards.enabled = false;
+    expect((await rejected.service.start(sourcePath)).ok).toBe(false);
+    expect(rejected.files.get(sourcePath)).toBe(sourceContent);
+
+    const evergreen = sourceContent.replace("status: draft", "status: evergreen");
+    const f = await fixture(new Map([[sourcePath, evergreen]]));
+    expect((await f.service.start(sourcePath)).ok).toBe(true);
+    expect(f.files.get(sourcePath)).toBe(evergreen);
+  });
+
+  it("keeps the queued cards and reports when the status cannot be written", async () => {
+    const f = await fixture();
+    vi.spyOn(f.notes, "updateFrontmatter").mockRejectedValue(new Error("locked"));
+    expect((await f.service.start(sourcePath)).ok).toBe(true);
+    expect(f.queue.getSnapshot().status.pending).toBe(1);
+    expect(f.onPromotionFailed).toHaveBeenCalledWith("测试", expect.any(Error));
+  });
+
   it('restores a completed Cards receipt after queue-save failure without calling the model or appending twice', async () => {
     const f = await fixture();
     const write = f.storage.atomicWrite.bind(f.storage);
@@ -119,7 +152,7 @@ describe("card generation durable flow", () => {
       await vi.waitFor(() => expect(f.queue.getSnapshot().status.failed).toBe(1));
       expect(f.queue.getSnapshot().tasks[0].error?.code).toBe("E207_PROVIDER_RESPONSE_UNSUPPORTED");
       expect(f.files.has(targetPath)).toBe(false);
-      expect(f.files.get(sourcePath)).toBe(sourceContent);
+      expect(withoutUpdated(f.files.get(sourcePath)!)).toBe(promoted(sourceContent));
       expect(streamRequester).toHaveBeenCalledOnce();
     } finally { providerManager.dispose(); }
   });
@@ -160,7 +193,7 @@ describe("card generation durable flow", () => {
     expect((await f.service.start(sourcePath)).ok).toBe(true);
     await vi.waitFor(() => expect(f.queue.getSnapshot().status.completed).toBe(2));
     expect(f.files.get(targetPath)).toBe(manual + "\n\n## 问题\n答案\n");
-    expect(f.files.get(sourcePath)).toBe(sourceContent + "\n后续修改");
+    expect(withoutUpdated(f.files.get(sourcePath)!)).toBe(promoted(sourceContent + "\n后续修改"));
     expect(f.folders.has("D-习题库/数学")).toBe(true);
   });
 
@@ -198,7 +231,7 @@ describe("card generation durable flow", () => {
     expect(restored.run).toHaveBeenCalledOnce();
     expect(restored.files.get(targetPath)).not.toContain('late offline result');
     expect(restored.queue.getTask(task.id)?.state).toBe('interrupted');
-    expect(restored.files.get(sourcePath)).toBe(sourceContent);
+    expect(withoutUpdated(restored.files.get(sourcePath)!)).toBe(promoted(sourceContent));
   });
 
   it("restores pending snapshots but interrupts running requests without replay", async () => {
