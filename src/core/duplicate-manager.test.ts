@@ -361,4 +361,33 @@ describe("DuplicateManager current store contract", () => {
     expect(exists).toHaveBeenCalledTimes(1);
     expect(manager.getPendingPairs()).toEqual([]);
   });
+
+  it("hides parent-child pairs from the list and restores them when the parents change", async () => {
+    const files = new Map<string, string>([[STORE_PATH, JSON.stringify(currentStore())]]);
+    const ancestors = new Map<string, Set<string>>([["b", new Set(["a"])]]);
+    const manager = new DuplicateManager(
+      { getReadonlyVectorsByType: async (type: string) => ok(type === "entity"
+        ? [{ id: "a", embedding: [1, 0] }, { id: "b", embedding: [1, 0] }, { id: "e", embedding: [1, 0] }]
+        : []) } as unknown as VectorIndex,
+      createStorage(files),
+      createLogger(),
+      { getSettings: () => ({ similarityThreshold: 0.85 }), subscribe: () => () => undefined } as unknown as SettingsStore,
+      STORE_PATH,
+      (nodeId) => ancestors.get(nodeId) ?? new Set(),
+    );
+    expect((await manager.initialize()).ok).toBe(true);
+    expect(manager.getPendingPairs()).toEqual([]);
+
+    await expect(manager.rebuildFromIndex()).resolves.toEqual(ok(2));
+    const seen: string[][] = [];
+    manager.subscribe((pairs) => seen.push(pairs.map((pair) => pair.id)));
+    manager.refreshHierarchy();
+    expect(seen).toEqual([["a--e", "b--e"]]);
+
+    ancestors.clear();
+    manager.refreshHierarchy();
+    manager.refreshHierarchy();
+    expect(seen).toEqual([["a--e", "b--e"], ["a--b", "a--e", "b--e"]]);
+    await manager.dispose();
+  });
 });

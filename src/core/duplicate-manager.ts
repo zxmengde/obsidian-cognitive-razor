@@ -60,6 +60,7 @@ export class DuplicateManager {
   private initializePromise: Promise<Result<void>> | undefined;
   private disposePromise: Promise<void> | undefined;
   private similarityThreshold: number;
+  private notifiedKey = "";
   private readonly unsubscribeSettings: () => void;
 
   constructor(
@@ -67,7 +68,8 @@ export class DuplicateManager {
     fileStorage: FileStorage,
     logger: ILogger,
     settingsStore: SettingsStore,
-    storePath: string = "data/duplicate-pairs.json"
+    storePath: string = "data/duplicate-pairs.json",
+    private readonly getAncestorIds: (nodeId: string) => ReadonlySet<string> = () => new Set(),
   ) {
     this.vectorIndex = vectorIndex;
     this.fileStorage = fileStorage;
@@ -239,9 +241,34 @@ export class DuplicateManager {
       return [];
     }
 
-    return this.store.pairs
-      .filter((pair) => pair.status === "pending" && pair.similarity >= this.similarityThreshold)
+    return this.withoutHierarchyPairs(this.store.pairs
+      .filter((pair) => pair.status === "pending" && pair.similarity >= this.similarityThreshold))
       .map((pair) => ({ ...pair }));
+  }
+
+  /** 笔记的上下级关系可能已变化；仅当可见候选随之增减时才通知界面。 */
+  refreshHierarchy(): void {
+    if (this.disposed || !this.store || this.listeners.length === 0) return;
+    if (this.visibleKey(this.getPendingPairs()) !== this.notifiedKey) this.notifyListeners();
+  }
+
+  private visibleKey(pairs: DuplicatePair[]): string {
+    return pairs.map((pair) => pair.id).join("\n");
+  }
+
+  /**
+   * 上位与下位概念内容天然相近，但不是重复，不作为候选。
+   * 只在读取时过滤、不从存储删除：父项改动后无需重算即可恢复。
+   */
+  private withoutHierarchyPairs(pairs: DuplicatePair[]): DuplicatePair[] {
+    const cache = new Map<string, ReadonlySet<string>>();
+    const ancestorsOf = (nodeId: string): ReadonlySet<string> => {
+      let ancestors = cache.get(nodeId);
+      if (!ancestors) cache.set(nodeId, ancestors = this.getAncestorIds(nodeId));
+      return ancestors;
+    };
+    return pairs.filter((pair) =>
+      !ancestorsOf(pair.nodeIdA).has(pair.nodeIdB) && !ancestorsOf(pair.nodeIdB).has(pair.nodeIdA));
   }
 
   /** 标记为非重复 */
@@ -302,7 +329,9 @@ export class DuplicateManager {
     // 立即调用一次
     if (this.store) {
       try {
-        listener(this.getPendingPairs());
+        const pairs = this.getPendingPairs();
+        this.notifiedKey = this.visibleKey(pairs);
+        listener(pairs);
       } catch (error) {
         this.logger.error("DuplicateManager", "监听器初始化回调失败", error as Error);
       }
@@ -437,7 +466,7 @@ export class DuplicateManager {
       pairCount: nextPairs.length,
       comparisons,
     });
-    return ok(nextPairs.length);
+    return ok(this.withoutHierarchyPairs(nextPairs).length);
   }
 
   private async removePairsByNodeIdInternal(nodeId: string): Promise<Result<number>> {
@@ -551,9 +580,11 @@ export class DuplicateManager {
       return;
     }
 
+    const pairs = this.getPendingPairs();
+    this.notifiedKey = this.visibleKey(pairs);
     for (const listener of this.listeners) {
       try {
-        listener(this.getPendingPairs());
+        listener(pairs.map((pair) => ({ ...pair })));
       } catch (error) {
         this.logger.error("DuplicateManager", "监听器执行失败", error as Error);
       }

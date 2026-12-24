@@ -365,7 +365,7 @@
         "enabled": "为新笔记建立语义索引",
         "enabledDesc": "创建笔记后调用嵌入模型并写入向量索引，供拓展候选匹配和重复检测使用；修改嵌入服务、端点、协议、模型或维度会使旧向量失效",
         "duplicates": "检测重复概念",
-        "duplicatesDesc": "写入向量后在同类型概念中计算相似度并显示待处理候选；不会增加模型请求",
+        "duplicatesDesc": "写入向量后在同类型概念中计算相似度并显示待处理候选，上下级笔记不列出；不会增加模型请求",
         "rebuildDuplicates": "重算重复对",
         "rebuildDuplicatesDesc": "使用现有向量按当前相似度阈值重新比较同类型概念；不会请求嵌入 API。",
         "rebuildDuplicatesComplete": "已按当前阈值重算 {count} 个重复对",

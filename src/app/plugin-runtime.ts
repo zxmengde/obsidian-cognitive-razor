@@ -14,6 +14,7 @@ import { ContentRenderer } from "../core/content-renderer";
 import { CreateOrchestrator } from "../core/create-orchestrator";
 import { CruidCache } from "../core/cruid-cache";
 import { DuplicateManager } from "../core/duplicate-manager";
+import { collectAncestorIds } from "../core/concept-hierarchy";
 import { ExpandOrchestrator } from "../core/expand-orchestrator";
 import { I18n } from "../core/i18n";
 import { NoteRepository } from "../core/note-repository";
@@ -79,6 +80,7 @@ export class PluginRuntime {
   private lifecycleGeneration = 0;
   private unsubscribeSettings: (() => void) | undefined;
   private unsubscribeDelete: (() => void) | undefined;
+  private unsubscribeResolved: (() => void) | undefined;
   /** 已触发的删除后清理按链收尾，避免卸载时访问已释放索引。 */
   private deleteCleanupChain: Promise<void> = Promise.resolve();
   private vectorReconfigure = Promise.resolve();
@@ -282,12 +284,15 @@ export class PluginRuntime {
       this.logger,
       this.settingsStore,
       "data/duplicate-pairs.json",
+      (nodeId) => collectAncestorIds(this.app, this.cruidCache, nodeId),
     );
     this.requireSuccess(await this.duplicateManager.initialize(), "加载重复项状态失败");
     if (this.vectorIndex.getEntryCount() === 0) {
       this.requireSuccess(await this.duplicateManager.clearAll(), "清理失效重复项失败");
     }
     this.assertActive(generation);
+    const resolvedRef = this.app.metadataCache.on("resolved", () => this.duplicateManager.refreshHierarchy());
+    this.unsubscribeResolved = () => this.app.metadataCache.offref(resolvedRef);
     this.unsubscribeDelete = this.cruidCache.onDelete(({ cruid, path }) => {
       this.deleteCleanupChain = this.deleteCleanupChain
         .then(() => this.removeDeletedNoteState(cruid, path, true))
@@ -581,6 +586,8 @@ export class PluginRuntime {
     this.unsubscribeSettings = undefined;
     this.stopOutcomeNotices?.();
     this.stopOutcomeNotices = undefined;
+    this.unsubscribeResolved?.();
+    this.unsubscribeResolved = undefined;
     this.unsubscribeDelete?.();
     this.unsubscribeDelete = undefined;
 
