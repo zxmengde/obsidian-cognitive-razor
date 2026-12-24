@@ -135,7 +135,8 @@ export function buildSettingDefinitions(host: SettingsDefinitionsHost): SettingD
     visible: () => app.getSaveState().status === "save-failed",
     render: (setting) => {
       const state = app.getSaveState();
-      setting.setClass("cr-setting-save-failed");
+      // 子页面不在设置标签页容器内，颜色令牌要由行自己带上。
+      setting.setClass("cr-scope").setClass("cr-setting-save-failed");
       setting.setName(t("settings.save.failed"));
       setting.setDesc(state.error?.message ?? "");
       if (state.retryable !== false) {
@@ -412,6 +413,7 @@ export function buildSettingDefinitions(host: SettingsDefinitionsHost): SettingD
       {
         type: "group",
         heading: t("settings.redesign.indexChecks"),
+        cls: "cr-scope",
         items: [
           actionRow(t("settings.advanced.semanticIndexing.scanMissing"), `${t("settings.advanced.semanticIndexing.scanMissingDesc")} ${t("settings.redesign.checksNoApi")}`,
             t("settings.advanced.semanticIndexing.scanMissing"), () => void maintenance.scanSemanticIndex(),
@@ -449,6 +451,7 @@ export function buildSettingDefinitions(host: SettingsDefinitionsHost): SettingD
       {
         type: "group",
         heading: t("settings.redesign.targetedMaintenance"),
+        cls: "cr-scope",
         items: [
           {
             name: t("cards.rebuildNote"),
@@ -480,6 +483,7 @@ export function buildSettingDefinitions(host: SettingsDefinitionsHost): SettingD
       {
         type: "group",
         heading: t("settings.redesign.fullRebuild"),
+        cls: "cr-scope",
         items: [{
           name: t("settings.advanced.semanticIndexing.rebuild"),
           desc: `${t("settings.redesign.rebuildCost")} ${t("settings.redesign.rebuildCancellation")}`,
@@ -527,6 +531,7 @@ export function buildSettingDefinitions(host: SettingsDefinitionsHost): SettingD
       {
         type: "group",
         heading: t("settings.redesign.settingsBackup"),
+        cls: "cr-scope",
         items: [
           {
             name: t("settings.importExport.export"),
@@ -568,7 +573,7 @@ export function buildSettingDefinitions(host: SettingsDefinitionsHost): SettingD
           aliases: ["重置", "备份"],
           render: (setting) => {
             const doc = setting.settingEl.ownerDocument;
-            setting.setName(t("settings.importExport.reset"));
+            setting.setClass("cr-scope").setName(t("settings.importExport.reset"));
             const details = el(doc, "details", "cr-setting-details");
             details.appendChild(el(doc, "summary", undefined, t("settings.redesign.resetRecoveryTitle")));
             for (const key of ["resetBackupLocation", "resetInterruptedRecovery", "resetManualRecovery"]) details.appendChild(el(doc, "p", undefined, t(`settings.redesign.${key}`)));

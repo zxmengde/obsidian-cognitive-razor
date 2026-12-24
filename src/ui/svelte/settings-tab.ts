@@ -158,7 +158,8 @@ export class CRSettingTab extends PluginSettingTab {
 
   private refreshInPlace(): void {
     for (const listener of this.runtimeListeners) listener();
-    if (this.containerEl.isConnected) this.refreshDomState();
+    // 打开子页面时宿主会把 containerEl 移出文档，不能据此跳过，否则子页面里的行不会随状态显隐。
+    this.refreshDomState();
   }
 
   private scheduleUpdate(): void {

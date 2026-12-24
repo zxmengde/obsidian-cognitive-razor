@@ -8,7 +8,7 @@
     import type { SettingsApplication } from '../../../app/settings-application';
     import type { MaintenanceController, MaintenanceState } from '../../settings/maintenance-controller';
     import InlineAlert from '../../components/InlineAlert.svelte';
-    import Button from '../../components/Button.svelte';
+    import Icon from '../../components/Icon.svelte';
 
     let { controller: controllerProp, settingsApplication: applicationProp, i18n: i18nProp, onCleanupRequest }: {
         controller: MaintenanceController;
@@ -33,6 +33,16 @@
     onDestroy(() => { for (const unsubscribe of unsubscribers) unsubscribe(); });
 </script>
 
+<!-- 与上方原生设置行同一排法：左侧文字、右侧按钮，字号、颜色和按钮外观都沿用宿主。 -->
+{#snippet resultRow(text: string, action?: { label: string; busy: boolean; run: () => void })}
+    <div class="cr-maintenance-row">
+        <div class="setting-item-info"><div class="setting-item-name" role="status">{text}</div></div>
+        {#if action}
+            <button type="button" disabled={running} aria-busy={action.busy ? 'true' : undefined} onclick={action.run}>{action.busy ? i18n.t('settings.native.working') : action.label}</button>
+        {/if}
+    </div>
+{/snippet}
+
 <div class="cr-maintenance-results">
     {#if rebuildState.status === 'completed' && rebuildState.summary}
         <InlineAlert level="success" message={i18n.format('settings.advanced.semanticIndexing.rebuildComplete', { indexed: rebuildState.summary.indexed, reused: rebuildState.summary.reused })} {detailsToggleLabels} />
@@ -54,19 +64,21 @@
     {/each}
 
     {#if view.indexStatus}
-        <div class="cr-maintenance-block" role="status">
-            <p>{i18n.format('settings.advanced.semanticIndexing.counts', { eligible: view.indexStatus.eligible, indexed: view.indexStatus.indexed, missing: view.indexStatus.missing })}</p>
+        <div class="cr-maintenance-block">
+            {@render resultRow(
+                i18n.format('settings.advanced.semanticIndexing.counts', { eligible: view.indexStatus.eligible, indexed: view.indexStatus.indexed, missing: view.indexStatus.missing }),
+                view.indexStatus.missing > 0 ? { label: i18n.t('settings.advanced.semanticIndexing.embedMissing'), busy: view.missingEmbedRunning, run: () => void controller.embedMissing() } : undefined,
+            )}
             {#if view.indexStatus.missing > 0}
-                <div class="cr-maintenance-actions">
-                    <Button variant="secondary" size="sm" loading={view.missingEmbedRunning} disabled={running} onclick={() => void controller.embedMissing()}>{i18n.t('settings.advanced.semanticIndexing.embedMissing')}</Button>
-                </div>
-                <details class="cr-maintenance-details"><summary>{i18n.t('settings.redesign.missingDetails')}</summary>
+                <details class="cr-maintenance-details"><summary><Icon name="chevron-right" className="cr-disclosure" />{i18n.t('settings.redesign.missingDetails')}</summary>
                     <ul class="cr-maintenance-list">
                         {#each view.indexStatus.missingNotes as note (note.cruid)}
-                            <li class="cr-missing-item">
-                                <span class="cr-missing-item__name">{note.name}</span>
-                                <span class="cr-missing-item__meta">{note.path} · {i18n.t(`crTypes.${note.type}`)} · {note.status}</span>
-                                <Button variant="ghost" size="sm" disabled={view.missingEmbedRunning} onclick={() => void controller.embedOne(note.cruid)}>{i18n.t('settings.advanced.semanticIndexing.embedOne')}</Button>
+                            <li class="cr-maintenance-row">
+                                <div class="setting-item-info">
+                                    <div class="setting-item-name">{note.name}</div>
+                                    <div class="setting-item-description">{note.path} · {i18n.t(`crTypes.${note.type}`)} · {note.status}</div>
+                                </div>
+                                <button type="button" disabled={running} aria-label={`${i18n.t('settings.advanced.semanticIndexing.embedOne')} ${note.name}`} onclick={() => void controller.embedOne(note.cruid)}>{i18n.t('settings.advanced.semanticIndexing.embedOne')}</button>
                             </li>
                         {/each}
                     </ul>
@@ -77,20 +89,17 @@
 
     {#if view.vectorReport}
         {@const report = view.vectorReport}
-        <div class="cr-maintenance-block" role="status">
-            <p>{i18n.format('settings.advanced.semanticIndexing.vectorCounts', {
+        <div class="cr-maintenance-block">
+            {@render resultRow(i18n.format('settings.advanced.semanticIndexing.vectorCounts', {
                 indexedEntries: report.indexedEntries,
                 physicalFiles: report.physicalFiles,
                 orphaned: report.orphanFiles.length,
                 missing: report.missingEntries.length,
                 stale: report.staleEntries.length,
                 invalid: report.invalidEntries.length,
-            })}</p>
+            }), report.orphanFiles.length > 0 ? { label: i18n.t('settings.advanced.semanticIndexing.cleanupVectorFiles'), busy: view.vectorCleanupRunning, run: onCleanupRequest } : undefined)}
             {#if report.orphanFiles.length > 0}
-                <div class="cr-maintenance-actions">
-                    <Button variant="secondary" size="sm" loading={view.vectorCleanupRunning} disabled={running} onclick={onCleanupRequest}>{i18n.t('settings.advanced.semanticIndexing.cleanupVectorFiles')}</Button>
-                </div>
-                <details class="cr-maintenance-details"><summary>{i18n.t('settings.redesign.orphanDetails')}</summary>
+                <details class="cr-maintenance-details"><summary><Icon name="chevron-right" className="cr-disclosure" />{i18n.t('settings.redesign.orphanDetails')}</summary>
                     <ul class="cr-maintenance-list">{#each report.orphanFiles as file (file.path)}<li>{file.path}</li>{/each}</ul>
                 </details>
             {/if}
@@ -100,7 +109,7 @@
                 { key: 'invalidEntries', entries: report.invalidEntries },
             ] as group (group.key)}
                 {#if group.entries.length > 0}
-                    <details class="cr-maintenance-details"><summary>{i18n.t(`settings.advanced.semanticIndexing.${group.key}`)}</summary>
+                    <details class="cr-maintenance-details"><summary><Icon name="chevron-right" className="cr-disclosure" />{i18n.t(`settings.advanced.semanticIndexing.${group.key}`)}</summary>
                         <ul class="cr-maintenance-list">{#each group.entries as entry (`${entry.type}/${entry.uid}`)}<li>{entry.type}/{entry.uid}</li>{/each}</ul>
                     </details>
                 {/if}
@@ -111,13 +120,17 @@
 
 <style>
     .cr-maintenance-results { display: flex; flex-direction: column; gap: var(--cr-space-3); width: 100%; min-width: 0; }
-    .cr-maintenance-block { display: flex; flex-direction: column; gap: var(--cr-space-2); color: var(--cr-text-muted); font-size: var(--cr-font-sm); overflow-wrap: anywhere; }
-    .cr-maintenance-block p { margin: 0; }
-    .cr-maintenance-actions { display: flex; gap: var(--cr-space-2); flex-wrap: wrap; }
-    .cr-maintenance-details summary { cursor: pointer; color: var(--cr-text-normal); }
-    .cr-maintenance-list { margin: var(--cr-space-2) 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--cr-space-1); }
-    .cr-missing-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--cr-space-2); align-items: center; }
-    .cr-missing-item__name { color: var(--cr-text-normal); }
-    .cr-missing-item__meta { grid-row: 2; color: var(--cr-text-muted); font-size: var(--cr-font-xs); }
-    .cr-missing-item :global(button) { grid-row: 1 / span 2; grid-column: 2; }
+    .cr-maintenance-block { display: flex; flex-direction: column; gap: var(--cr-space-2); overflow-wrap: anywhere; }
+    .cr-maintenance-block + .cr-maintenance-block { padding-top: var(--cr-space-3); border-top: 1px solid var(--cr-border); }
+    .cr-maintenance-row { display: flex; align-items: center; gap: var(--cr-space-4); }
+    .cr-maintenance-row > :global(.setting-item-info) { flex: 1; min-width: 0; margin: 0; }
+    .cr-maintenance-row > button { flex-shrink: 0; }
+    .cr-maintenance-details { color: var(--cr-text-muted); font-size: var(--cr-font-xs); }
+    .cr-maintenance-details summary { display: inline-flex; align-items: center; gap: var(--cr-space-1); cursor: pointer; list-style: none; }
+    .cr-maintenance-details summary::-webkit-details-marker { display: none; }
+    .cr-maintenance-details summary:hover { color: var(--cr-text-normal); }
+    .cr-maintenance-details summary :global(.cr-disclosure) { transition: transform 0.15s ease; }
+    .cr-maintenance-details[open] > summary :global(.cr-disclosure) { transform: rotate(90deg); }
+    .cr-maintenance-list { margin: var(--cr-space-2) 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--cr-space-2); }
+    .cr-maintenance-list .cr-maintenance-row { padding-top: var(--cr-space-2); border-top: 1px solid var(--cr-border); }
 </style>

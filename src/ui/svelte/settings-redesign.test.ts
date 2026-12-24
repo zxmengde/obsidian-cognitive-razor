@@ -743,6 +743,18 @@ describe("approved settings information architecture", () => {
     } finally { await h.cleanup(); }
   });
 
+  it("shows a scan result at once on the open subpage, inside the plugin token scope", async () => {
+    const h = await harness();
+    try {
+      const page = await h.openPage(N("maintenance"));
+      // 宿主打开子页面时会把标签页容器移出文档。
+      h.tab.containerEl.remove();
+      findButton(page, i18n.t("settings.advanced.semanticIndexing.scanMissing")).click();
+      await vi.waitFor(() => { h.flush(); expect(page.querySelector(".cr-maintenance-results")).toBeTruthy(); });
+      expect(page.querySelector(".cr-maintenance-results")!.closest(".cr-scope")).toBeTruthy();
+    } finally { await h.cleanup(); }
+  });
+
   it("runs one maintenance action at a time and disables the others while it runs", async () => {
     const index = fakeIndex();
     const h = await harness({ index });
