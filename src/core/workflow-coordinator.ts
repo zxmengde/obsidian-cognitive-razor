@@ -679,6 +679,8 @@ export class WorkflowCoordinator {
     if (!task.workflowId) return;
     const artifact = this.deps.workflowStore.get(task.workflowId);
     if (!artifact || artifact.state === "active") return;
+    // 清理的可能只是同一笔记较早完成的阶段；仍有失败或重试中的任务要靠这份记录继续。
+    if (this.deps.taskQueue.getSnapshot().tasks.some((other) => other.workflowId === task.workflowId && other.state !== "completed")) return;
     await this.deps.workflowStore.remove(task.workflowId);
   }
 

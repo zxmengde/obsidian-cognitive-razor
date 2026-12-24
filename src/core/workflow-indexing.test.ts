@@ -293,3 +293,29 @@ describe("indexing respects workflow disposal", () => {
     expect(f.logger.warn).not.toHaveBeenCalled();
   });
 });
+
+it("keeps the workflow record when history is cleared while a failed stage is being retried", async () => {
+  const f = await fixture();
+  const respond = f.run.getMockImplementation()!;
+  let attempts = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  f.run.mockImplementation(async (task, context) => {
+    if (task.stageId === "core" && ++attempts === 1) return err("E202_RATE_LIMITED", "usage limit");
+    if (task.stageId === "core") await gate;
+    return respond(task, context);
+  });
+  const workflowId = await create(f); f.start();
+  await vi.waitFor(() => expect(f.queue.getSnapshot().status).toMatchObject({ completed: 1, failed: 1 }));
+
+  const failed = f.queue.getSnapshot().tasks.find((task) => task.state === "failed")!;
+  await expect(f.queue.retryDurably(failed.id)).resolves.toEqual(ok(true));
+  await vi.waitFor(() => expect(attempts).toBe(2));
+  await expect(f.queue.removeTerminalDurably()).resolves.toEqual(ok(1));
+  expect(f.store.get(workflowId)).toBeDefined();
+
+  release();
+  await completed(f, 2);
+  expect(f.files.get("Acceptance.md")).toContain("测试综述");
+  expect(f.indexNote).toHaveBeenCalledOnce();
+});
