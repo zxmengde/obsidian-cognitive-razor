@@ -82,6 +82,20 @@ export function rewriteInternalNoteLink(text: string, newPath: string): string |
   return `${prefix}${linkText.slice(0, destination.start)}${encodeInternalPath(newPath)}${fragment}${linkText.slice(destination.end)}`;
 }
 
+/** 显示文字就是旧笔记名时换成新名；用户自拟的显示文字和没有显示文字的链接不动。 */
+export function renameLinkLabel(text: string, oldNames: ReadonlySet<string>, newName: string): string {
+  const prefix = text.startsWith("!") ? "!" : "";
+  const linkText = text.slice(prefix.length);
+  if (linkText.startsWith("[[")) {
+    const separator = linkText.indexOf("|");
+    if (separator < 0 || !oldNames.has(linkText.slice(separator + 1, -2).trim()) || /[[\]|]/.test(newName)) return text;
+    return `${prefix}${linkText.slice(0, separator + 1)}${newName}]]`;
+  }
+  const label = markdownDestination(linkText)?.label;
+  if (label === undefined || !oldNames.has(label.replace(/\\([\\[\]*_`])/g, "$1"))) return text;
+  return `${prefix}[${newName.replace(/[\\[\]*_`]/g, char => `\\${char}`)}${linkText.slice(1 + label.length)}`;
+}
+
 /** Prefer native Properties syntax when aliases/subpaths are unambiguous. */
 export function rewriteParentNoteLink(text: string, newPath: string): string | undefined {
   const rewritten = rewriteInternalNoteLink(text, newPath);

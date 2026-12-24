@@ -23,7 +23,7 @@ import { validateChatFinishReason } from "./provider-response-parsers";
 import { schemaRegistry } from "./schema-registry";
 import { stripVerifyReport } from "./verification-report";
 import type { TaskModelSnapshot } from "../types/task";
-import { parseInternalNoteLink, rewriteInternalNoteLink, rewriteParentNoteLink } from "../utils/note-links";
+import { parseInternalNoteLink, renameLinkLabel, rewriteInternalNoteLink, rewriteParentNoteLink } from "../utils/note-links";
 import { isScalar, isSeq, parseDocument } from "yaml";
 import { markdownLiteralMask } from "../utils/markdown-literals";
 
@@ -142,7 +142,9 @@ function linkPlanCandidates(app: App, redundant: TFile): TFile[] {
   });
 }
 
-function buildLinkPlan(app: App, redundant: TFile, canonical: TFile, snapshots: Map<string, string>): LinkRepairPlan {
+function buildLinkPlan(app: App, redundant: TFile, canonical: TFile, canonicalName: string, snapshots: Map<string, string>): LinkRepairPlan {
+  const redundantName: unknown = app.metadataCache.getFileCache(redundant)?.frontmatter?.name;
+  const oldNames = new Set([redundant.basename, ...(typeof redundantName === "string" ? [redundantName] : [])]);
   const files = app.vault.getMarkdownFiles();
   const filePaths = new Set(files.map((file) => file.path.replace(/\.md$/i, "")));
   const aliases = new Map<string, TFile[]>();
@@ -180,7 +182,7 @@ function buildLinkPlan(app: App, redundant: TFile, canonical: TFile, snapshots: 
       const replacement = bodyLinks ? rewriteInternalNoteLink(whole, canonical.path) : rewriteParentNoteLink(whole, canonical.path);
       if (!replacement || replacement === whole) return whole;
       replacements += 1;
-      return replacement;
+      return renameLinkLabel(replacement, oldNames, canonicalName);
     };
     let content = text;
     if (bodyLinks) {
@@ -325,12 +327,17 @@ export class DuplicateMergeService {
     const redundantFile = this.deps.cruidCache.getFile(redundantNodeId);
     const canonicalFile = this.deps.cruidCache.getFile(canonicalNodeId);
     if (!redundantFile || !canonicalFile || this.disposed) return err("E311_NOT_FOUND", "重复对涉及的笔记已不存在或服务已停止");
-    const snapshots = new Map<string, string>();
-    for (const file of linkPlanCandidates(this.deps.app, redundantFile)) {
-      if (file.path !== canonicalFile.path && file.path !== redundantFile.path) snapshots.set(file.path, await this.deps.app.vault.cachedRead(file));
-    }
+    const linkRepairPlan = await this.planLinkRepair(redundantFile, canonicalFile, canonical.value.frontmatter.name);
     if (this.disposed) return err("E311_NOT_FOUND", "重复对涉及的笔记已不存在或服务已停止");
-    return ok({ pairId, type: pair.type, similarity: pair.similarity, canonical: canonical.value, redundant: redundant.value, linkRepairPlan: buildLinkPlan(this.deps.app, redundantFile, canonicalFile, snapshots) });
+    return ok({ pairId, type: pair.type, similarity: pair.similarity, canonical: canonical.value, redundant: redundant.value, linkRepairPlan });
+  }
+
+  private async planLinkRepair(redundant: TFile, canonical: TFile, canonicalName: string): Promise<LinkRepairPlan> {
+    const snapshots = new Map<string, string>();
+    for (const file of linkPlanCandidates(this.deps.app, redundant)) {
+      if (file.path !== canonical.path && file.path !== redundant.path) snapshots.set(file.path, await this.deps.app.vault.cachedRead(file));
+    }
+    return buildLinkPlan(this.deps.app, redundant, canonical, canonicalName, snapshots);
   }
 
   /**
@@ -395,21 +402,21 @@ export class DuplicateMergeService {
     return ok({ ...input, draft });
   }
 
-  async confirmMerge(draft: DuplicateMergeDraft, linkRepairPlan: LinkRepairPlan): Promise<Result<DuplicateMergeOperation>> {
-    return this.mutate(() => this.confirmReserved(draft, linkRepairPlan));
+  async confirmMerge(draft: DuplicateMergeDraft): Promise<Result<DuplicateMergeOperation>> {
+    return this.mutate(() => this.confirmReserved(draft));
   }
 
-  private async confirmReserved(draft: DuplicateMergeDraft, linkRepairPlan: LinkRepairPlan): Promise<Result<DuplicateMergeOperation>> {
+  private async confirmReserved(draft: DuplicateMergeDraft): Promise<Result<DuplicateMergeOperation>> {
     if (this.active.has(draft.pairId)) return err("E320_TASK_CONFLICT", "该重复对正在处理中");
     this.active.add(draft.pairId);
     try {
-      return await this.confirmMergeInternal(draft, linkRepairPlan);
+      return await this.confirmMergeInternal(draft);
     } finally {
       this.active.delete(draft.pairId);
     }
   }
 
-  private async confirmMergeInternal(draft: DuplicateMergeDraft, linkRepairPlan: LinkRepairPlan): Promise<Result<DuplicateMergeOperation>> {
+  private async confirmMergeInternal(draft: DuplicateMergeDraft): Promise<Result<DuplicateMergeOperation>> {
     const pair = this.deps.duplicateManager.getPair(draft.pairId);
     if (!pair || pair.status !== "pending") return err("E311_NOT_FOUND", "重复对不存在或已处理");
     // 否则主笔记和链接已改写、冗余笔记却留在库中，只能靠恢复继续。
@@ -426,6 +433,9 @@ export class DuplicateMergeService {
     // The merge rewrites the canonical note. `updated` is stamped here, before
     // the durable operation record, so a recovered merge writes identical bytes.
     const targetFm: CRFrontmatter = { ...canonical.value.frontmatter, name: draft.name.trim() || canonical.value.frontmatter.name, updated: formatCRTimestamp(), aliases: uniqueStrings(draft.aliases), tags: uniqueStrings(draft.tags), parents: normalizeParents(uniqueStrings(draft.parents)), sourceUids: uniqueStrings(draft.sourceUids) };
+    // 合并稿可能放了很久才确认，其间新写的笔记也会链接到冗余笔记，所以确认时重新收集链接。
+    const linkRepairPlan = await this.planLinkRepair(redundantFile, canonicalFile, targetFm.name);
+    if (this.disposed) return err("E310_INVALID_STATE", "合并服务已停止");
     const targetContent = generateMarkdownContent(targetFm, draft.body, canonical.value.content);
     const operation: DuplicateMergeOperation = { id: `${draft.pairId}:${draft.canonicalNodeId}`, version: "1.0.0", phase: "prepared", preview: { pairId: draft.pairId, type: pair.type, similarity: pair.similarity, canonical: canonical.value, redundant: redundant.value, draft, linkRepairPlan }, canonicalTargetContent: targetContent, completedPaths: [], updatedAt: Date.now() };
     this.store.operations = [...this.store.operations.filter((item) => item.id !== operation.id), operation];
@@ -509,7 +519,7 @@ export class DuplicateMergeService {
         // 预览之后该笔记被改过时，按当前正文重新计算这一篇的链接替换，不用旧全文覆盖。
         const content = current === entry.expectedContent
           ? entry.replacementContent
-          : buildLinkPlan(this.deps.app, redundantFile!, canonicalFile, new Map([[entry.path, current]])).entries[0]?.replacementContent;
+          : buildLinkPlan(this.deps.app, redundantFile!, canonicalFile, preview.draft.name.trim() || preview.canonical.frontmatter.name, new Map([[entry.path, current]])).entries[0]?.replacementContent;
         if (content === undefined) continue;
         const replaced = await this.deps.noteRepository.replaceIfUnchanged(entry.path, current, content);
         if (replaced === "conflict") return this.fail(operation, "E321_MERGE_CONTENT_CHANGED", "引用笔记在链接修复前已修改，未覆盖；请检查笔记后继续恢复");

@@ -171,7 +171,7 @@ describe("DuplicateMergeService", () => {
     expect(prompt).not.toContain("cognitive-razor:verify-report");
     expect(result.value.canonical.content).toBe(f.canonical.content);
     expect(result.value.redundant.content).toBe(f.redundant.content);
-    expect((await f.service.confirmMerge(result.value.draft, result.value.linkRepairPlan)).ok).toBe(true);
+    expect((await f.service.confirmMerge(result.value.draft)).ok).toBe(true);
   });
 
   it.each(["canonical", "redundant"] as const)("rejects an old draft after the %s note changes before confirmation", async (changed) => {
@@ -181,7 +181,7 @@ describe("DuplicateMergeService", () => {
     f[changed].content += "\n草稿生成后新增的重要内容";
     const canonical = f.canonical.content, redundant = f.redundant.content, incoming = f.incoming.content;
 
-    expect(await f.service.confirmMerge(preview.value.draft, preview.value.linkRepairPlan))
+    expect(await f.service.confirmMerge(preview.value.draft))
       .toMatchObject({ ok: false, error: { code: "E321_MERGE_CONTENT_CHANGED" } });
     expect(f.canonical.content).toBe(canonical);
     expect(f.redundant.content).toBe(redundant);
@@ -202,7 +202,7 @@ describe("DuplicateMergeService", () => {
       f.storageFiles.set(path, content);
       return ok(undefined);
     });
-    const pending = f.service.confirmMerge(preview.value.draft, preview.value.linkRepairPlan);
+    const pending = f.service.confirmMerge(preview.value.draft);
     await writing;
     f.canonical.content += "\n确认后新增的重要内容";
     const expected = f.canonical.content;
@@ -236,7 +236,7 @@ describe("DuplicateMergeService", () => {
       return process(file, update);
     });
 
-    expect(await f.service.confirmMerge(preview.value.draft, preview.value.linkRepairPlan))
+    expect(await f.service.confirmMerge(preview.value.draft))
       .toMatchObject({ ok: false, error: { code: "E321_MERGE_CONTENT_CHANGED" } });
     expect(f.incoming.content).toContain("链接修复写入前新增的重要内容");
     expect(f.vault.trash).not.toHaveBeenCalled();
@@ -256,7 +256,7 @@ describe("DuplicateMergeService", () => {
       if (++writes === 2) return err("E303_DISK_FULL", "checkpoint unavailable");
       return write(path, content);
     });
-    expect(await f.service.confirmMerge(preview.value.draft, preview.value.linkRepairPlan))
+    expect(await f.service.confirmMerge(preview.value.draft))
       .toMatchObject({ ok: false, error: { code: "E303_DISK_FULL" } });
     expect(f.canonical.content).toContain("合并正文");
     if (edited) f.canonical.content += "\n检查点失败后新增的内容";
@@ -277,7 +277,7 @@ describe("DuplicateMergeService", () => {
     const preview = await f.service.prepareMerge(f.pair.id, "canonical");
     if (!preview.ok) throw new Error("preview failed");
     f.noteRepository.replaceIfUnchanged.mockRejectedValueOnce(new Error("stopped before note write"));
-    await expect(f.service.confirmMerge(preview.value.draft, preview.value.linkRepairPlan)).rejects.toThrow("stopped before note write");
+    await expect(f.service.confirmMerge(preview.value.draft)).rejects.toThrow("stopped before note write");
     f.canonical.content += "\n旧版本确认前新增的内容";
     const current = f.canonical.content;
     const captured = await f.service.captureMergeInput(f.pair.id, "canonical");
@@ -322,8 +322,46 @@ describe("DuplicateMergeService", () => {
     expect(repaired).toContain('![期望值 E\\[X\\]](notes/Canonical.md#^block)');
     expect(repaired).toContain(literal); expect(repaired).toContain(external);
     expect(extractFrontmatter(repaired)?.frontmatter.parents[0]).not.toContain('archive/Redundant');
-    expect((await f.service.confirmMerge(result.value.draft, result.value.linkRepairPlan)).ok).toBe(true);
+    expect((await f.service.confirmMerge(result.value.draft)).ok).toBe(true);
     expect(f.incoming.content).toBe(repaired);
+  });
+  it('shows the kept note name in links that displayed the old name, leaving custom text alone', async () => {
+    const f = fixture();
+    f.incoming.frontmatter.parents = ['[[archive/Redundant|Redundant]]'];
+    f.incoming.content = generateMarkdownContent(f.incoming.frontmatter,
+      '[[archive/Redundant|Redundant]]\n![[archive/Redundant#结论|Redundant]]\n[Redundant](archive/Redundant.md)\n[[archive/Redundant|显示名]]\n[[Elsewhere|Redundant]]');
+    const getCache = f.app.metadataCache.getFileCache.getMockImplementation()!;
+    f.app.metadataCache.getFileCache.mockImplementation(target => {
+      const cache = getCache(target);
+      if (target.path !== f.incoming.file.path) return cache;
+      const original = '[Redundant](archive/Redundant.md)', offset = f.incoming.content.indexOf(original);
+      return { ...cache, links: [...cache.links!, { original, link: 'archive/Redundant.md', position: { start: { line: 0, col: 0, offset }, end: { line: 0, col: 0, offset: offset + original.length } } }] };
+    });
+    const preview = await f.service.prepareMerge(f.pair.id, 'canonical');
+    if (!preview.ok) throw new Error('preview failed');
+    expect((await f.service.confirmMerge({ ...preview.value.draft, name: 'Merged [A]' })).ok).toBe(true);
+    // 新名含方括号时双链写不下，保留双链原文字，Markdown 链接照常换名。
+    expect(f.incoming.content).toContain('[Merged \\[A\\]](notes/Canonical.md)');
+
+    const g = fixture();
+    g.incoming.frontmatter.parents = ['[[archive/Redundant|Redundant]]'];
+    g.incoming.content = generateMarkdownContent(g.incoming.frontmatter,
+      '[[archive/Redundant|Redundant]]\n![[archive/Redundant#结论|Redundant]]\n[[archive/Redundant|显示名]]\n[[Elsewhere|Redundant]]');
+    const plain = await g.service.prepareMerge(g.pair.id, 'canonical');
+    if (!plain.ok) throw new Error('preview failed');
+    expect((await g.service.confirmMerge(plain.value.draft)).ok).toBe(true);
+    expect(g.incoming.content).toContain('[[notes/Canonical|Canonical]]\n![[notes/Canonical#结论|Canonical]]\n[[notes/Canonical|显示名]]\n[[Elsewhere|Redundant]]');
+    expect(extractFrontmatter(g.incoming.content)?.frontmatter.parents).toEqual(['[[notes/Canonical]]']);
+  });
+  it('repairs links added after the draft was generated', async () => {
+    const f = fixture();
+    const preview = await f.service.prepareMerge(f.pair.id, 'canonical');
+    if (!preview.ok) throw new Error('preview failed');
+    const later = note('later', 'Inbox/Later.md', '[[archive/Redundant|Redundant]]');
+    f.files.set(later.file.path, later);
+    expect((await f.service.confirmMerge(preview.value.draft)).ok).toBe(true);
+    expect(later.content).toContain('[[notes/Canonical|Canonical]]');
+    expect(f.vault.trash).toHaveBeenCalledOnce();
   });
   it('reads only notes whose cached links can point at the redundant note', async () => {
     const f = fixture();
@@ -392,7 +430,7 @@ describe("DuplicateMergeService", () => {
     if (!prepared.ok) return;
     expect(prepared.value.draft.parents).toEqual(["[[Domains/A, B]]", "[[Shared]]", "[[Domains/Other]]", "[[Parent]]"]);
     const edited = { ...prepared.value.draft, parents: ["[[Domains/A, B]]", "[[User/Replacement]]"] };
-    expect((await f.service.confirmMerge(edited, prepared.value.linkRepairPlan)).ok).toBe(true);
+    expect((await f.service.confirmMerge(edited)).ok).toBe(true);
     expect(extractFrontmatter(f.canonical.content)?.frontmatter.parents).toEqual(edited.parents);
   });
 
@@ -402,7 +440,7 @@ describe("DuplicateMergeService", () => {
     f.canonical.content = generateMarkdownContent(f.canonical.frontmatter, "body");
     const prepared = await f.service.prepareMerge(f.pair.id, "canonical");
     if (!prepared.ok) throw new Error("preview failed");
-    expect((await f.service.confirmMerge({ ...prepared.value.draft, parents: [] }, prepared.value.linkRepairPlan)).ok).toBe(true);
+    expect((await f.service.confirmMerge({ ...prepared.value.draft, parents: [] })).ok).toBe(true);
     expect(extractFrontmatter(f.canonical.content)?.frontmatter.parents).toEqual([]);
   });
 
@@ -413,7 +451,7 @@ describe("DuplicateMergeService", () => {
     const contents = () => [...f.files].map(([path, entry]) => [path, entry.content]);
     const before = contents();
     f.canReindex.mockReturnValue(err("E401_PROVIDER_NOT_CONFIGURED", "Index 任务没有可用的嵌入 Provider"));
-    const result = await f.service.confirmMerge(preview.value.draft, preview.value.linkRepairPlan);
+    const result = await f.service.confirmMerge(preview.value.draft);
     expect(result.ok ? undefined : result.error.code).toBe("E401_PROVIDER_NOT_CONFIGURED");
     expect(contents()).toEqual(before);
     expect(f.service.getRecoveryOperations()).toEqual([]);
@@ -425,7 +463,7 @@ describe("DuplicateMergeService", () => {
     f.reindex.mockResolvedValue(err("E204_PROVIDER_ERROR", "offline"));
     const preview = await f.service.prepareMerge(f.pair.id, "canonical");
     if (!preview.ok) throw new Error("preview failed");
-    await f.service.confirmMerge(preview.value.draft, preview.value.linkRepairPlan);
+    await f.service.confirmMerge(preview.value.draft);
     const first = f.service.getRecoveryOperations()[0];
     const second = { ...first, id: "second-operation" };
     f.storageFiles.set("data/duplicate-merge-operations.json", JSON.stringify({ version: "1.0.0", operations: [first, second] }));
@@ -489,7 +527,7 @@ describe("DuplicateMergeService", () => {
       f.storageFiles.set(path, content);
       return ok(undefined);
     });
-    expect(await f.service.confirmMerge(preview.value.draft, preview.value.linkRepairPlan)).toMatchObject({ ok: false });
+    expect(await f.service.confirmMerge(preview.value.draft)).toMatchObject({ ok: false });
     expect(f.service.getRecoveryOperations()).toHaveLength(1);
     expect(f.service.getRecoveryOperations()[0].phase).toBe("redundant-trashed");
   });
@@ -500,7 +538,7 @@ describe("DuplicateMergeService", () => {
     f.incoming.content = f.incoming.content.replace(/\n/g, "\r\n");
     const preview = await f.service.prepareMerge(f.pair.id, "canonical");
     if (!preview.ok) throw new Error("preview failed");
-    const result = await f.service.confirmMerge(preview.value.draft, preview.value.linkRepairPlan);
+    const result = await f.service.confirmMerge(preview.value.draft);
     expect(result.ok).toBe(true);
     expect(f.canonical.content).toContain("cssclasses:");
     expect(f.incoming.content).toBe(preview.value.linkRepairPlan.entries[0].replacementContent);
@@ -518,7 +556,7 @@ describe("DuplicateMergeService", () => {
     const preview = await f.service.prepareMerge(f.pair.id, "canonical");
     if (!preview.ok) throw new Error("preview failed");
     vi.setSystemTime(merged);
-    const result = await f.service.confirmMerge(preview.value.draft, preview.value.linkRepairPlan);
+    const result = await f.service.confirmMerge(preview.value.draft);
 
     expect(result.ok).toBe(true);
     const content = f.files.get(f.canonical.file.path)?.content ?? "";
@@ -551,7 +589,7 @@ describe("DuplicateMergeService", () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     f.reindex.mockImplementation(async () => { await gate; return ok({ indexed: 1, failed: 0 }); });
-    const merging = f.service.confirmMerge(preview.value.draft, preview.value.linkRepairPlan);
+    const merging = f.service.confirmMerge(preview.value.draft);
     await vi.waitFor(() => expect(f.reindex).toHaveBeenCalled());
     let stopped = false;
     const disposing = f.service.dispose().then(() => { stopped = true; });
@@ -572,7 +610,7 @@ describe("DuplicateMergeService", () => {
       f.redundant.content += "\n用户新写的重要内容";
       return ok({ indexed: 1, failed: 0 });
     });
-    const result = await f.service.confirmMerge(preview.value.draft, preview.value.linkRepairPlan);
+    const result = await f.service.confirmMerge(preview.value.draft);
     expect(result).toMatchObject({ ok: false, error: { code: "E321_MERGE_CONTENT_CHANGED" } });
     expect(f.vault.trash).not.toHaveBeenCalled();
     expect(f.files.get(f.redundant.file.path)?.content).toContain("用户新写的重要内容");
@@ -603,9 +641,9 @@ describe("DuplicateMergeService", () => {
     const prepared = await f.service.prepareMerge(f.pair.id, "canonical");
     expect(prepared.ok).toBe(true);
     if (!prepared.ok) return;
-    const first = f.service.confirmMerge(prepared.value.draft, prepared.value.linkRepairPlan);
+    const first = f.service.confirmMerge(prepared.value.draft);
     await Promise.resolve();
-    const second = await f.service.confirmMerge(prepared.value.draft, prepared.value.linkRepairPlan);
+    const second = await f.service.confirmMerge(prepared.value.draft);
     expect(second).toMatchObject({ ok: false, error: { code: "E320_TASK_CONFLICT" } });
     await first;
   });
@@ -615,7 +653,7 @@ describe("DuplicateMergeService", () => {
     const prepared = await f.service.prepareMerge(f.pair.id, "canonical");
     expect(prepared.ok).toBe(true);
     if (!prepared.ok) return;
-    const first = await f.service.confirmMerge(prepared.value.draft, prepared.value.linkRepairPlan);
+    const first = await f.service.confirmMerge(prepared.value.draft);
     expect(first.ok).toBe(false);
     expect(f.vault.trash).toHaveBeenCalledOnce();
     const recovery = f.service.getRecoveryOperations();
@@ -643,7 +681,7 @@ describe("DuplicateMergeService", () => {
       f.storageFiles.set(path, content);
       return ok(undefined);
     });
-    const result = await f.service.confirmMerge(prepared.value.draft, prepared.value.linkRepairPlan);
+    const result = await f.service.confirmMerge(prepared.value.draft);
 
     expect(result).toMatchObject({ ok: false, error: { code: "E303_DISK_FULL" } });
     expect(f.noteRepository.replaceIfUnchanged).toHaveBeenCalledTimes(1);
@@ -656,7 +694,7 @@ describe("DuplicateMergeService", () => {
     const prepared = await f.service.prepareMerge(f.pair.id, "canonical");
     expect(prepared.ok).toBe(true);
     if (!prepared.ok) return;
-    await f.service.confirmMerge(prepared.value.draft, prepared.value.linkRepairPlan);
+    await f.service.confirmMerge(prepared.value.draft);
     const recovery = f.service.getRecoveryOperations();
     expect(recovery).toHaveLength(1);
 
@@ -680,7 +718,7 @@ describe("DuplicateMergeService", () => {
       f.storageFiles.set(path, content);
       return ok(undefined);
     });
-    const result = await f.service.confirmMerge(prepared.value.draft, prepared.value.linkRepairPlan);
+    const result = await f.service.confirmMerge(prepared.value.draft);
 
     expect(result).toMatchObject({ ok: false, error: { code: "E303_DISK_FULL" } });
     expect(f.vault.trash).not.toHaveBeenCalled();
@@ -701,7 +739,7 @@ describe("DuplicateMergeService", () => {
       f.storageFiles.set(path, content);
       return ok(undefined);
     });
-    const result = await f.service.confirmMerge(prepared.value.draft, prepared.value.linkRepairPlan);
+    const result = await f.service.confirmMerge(prepared.value.draft);
 
     expect(result).toMatchObject({ ok: false, error: { code: "E303_DISK_FULL" } });
     expect(f.vault.trash).toHaveBeenCalledOnce();
@@ -725,7 +763,7 @@ describe("DuplicateMergeService", () => {
       throw new Error("adapter error after moving the file to trash");
     });
 
-    const first = await f.service.confirmMerge(prepared.value.draft, prepared.value.linkRepairPlan);
+    const first = await f.service.confirmMerge(prepared.value.draft);
     expect(first.ok).toBe(false);
     expect(f.files.has(f.redundant.file.path)).toBe(false);
     const mergedContent = f.files.get(f.canonical.file.path)?.content;
@@ -745,7 +783,7 @@ describe("DuplicateMergeService", () => {
     if (!prepared.ok) throw new Error("preview failed");
     f.vault.trash.mockRejectedValueOnce(new Error("adapter error before moving the file"));
 
-    expect((await f.service.confirmMerge(prepared.value.draft, prepared.value.linkRepairPlan)).ok).toBe(false);
+    expect((await f.service.confirmMerge(prepared.value.draft)).ok).toBe(false);
     expect(f.files.has(f.redundant.file.path)).toBe(true);
     f.canonical.content += "\n用户修改合并后的主笔记";
     f.incoming.content += "\n用户修改已修复链接的笔记";
@@ -777,7 +815,7 @@ describe("DuplicateMergeService", () => {
       if (path === lastEntry.path) throw new Error("synthetic adapter interruption");
       return replace(path, expected, content);
     });
-    await expect(f.service.confirmMerge(prepared.value.draft, prepared.value.linkRepairPlan)).rejects.toThrow("synthetic adapter interruption");
+    await expect(f.service.confirmMerge(prepared.value.draft)).rejects.toThrow("synthetic adapter interruption");
     expect(f.files.get(firstEntry.path)?.content).toBe(firstEntry.replacementContent);
     expect(f.files.get(lastEntry.path)?.content).toBe(lastEntry.expectedContent);
     expect(f.vault.trash).not.toHaveBeenCalled();
@@ -820,7 +858,7 @@ describe("DuplicateMergeService", () => {
     expect(prepared.ok).toBe(true);
     if (!prepared.ok) return;
 
-    const result = await f.service.confirmMerge(prepared.value.draft, prepared.value.linkRepairPlan);
+    const result = await f.service.confirmMerge(prepared.value.draft);
 
     expect(result).toMatchObject({ ok: true, value: { phase: "completed" } });
     expect(f.service.getRecoveryOperations()).toEqual([]);

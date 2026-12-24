@@ -196,7 +196,7 @@
     confirming = true; feedback = null;
     const draft: DuplicateMergeDraft = { ...preview.draft, body, name, aliases: split(aliases), tags: split(tags), parents: [...new Set(parents.split(/\r?\n/).map((item) => item.trim()).filter(Boolean))] };
     try {
-      const result = await ctx.application.duplicates.confirmMerge(draft, preview.linkRepairPlan);
+      const result = await ctx.application.duplicates.confirmMerge(draft);
       if (!disposed) {
         if (result.ok) onsuccess(); else feedback = toSafeErrorFeedback(result.error, t.workbench.notifications.mergeFailed);
       }

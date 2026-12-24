@@ -1,5 +1,5 @@
 import type { App, TFile } from "obsidian";
-import type { Result, TaskRecord, QueueStatus, QueueEventListener, DuplicatePair, ConfirmedConcept, DefinePreview, DuplicateMergeDraft, DuplicateMergeImpact, DuplicateMergePreview, DuplicateMergeOperation, LinkRepairPlan, DirectoryScheme } from "../types";
+import type { Result, TaskRecord, QueueStatus, QueueEventListener, DuplicatePair, ConfirmedConcept, DefinePreview, DuplicateMergeDraft, DuplicateMergeImpact, DuplicateMergePreview, DuplicateMergeOperation, DirectoryScheme } from "../types";
 import type { TaskQueue } from "../core/task-queue";
 import type { CreateOrchestrator } from "../core/create-orchestrator";
 import type { VerifyOrchestrator } from "../core/verify-orchestrator";
@@ -77,7 +77,7 @@ export interface DuplicateApplication {
   startMerge(pairId: string, canonicalNodeId: string): Promise<Result<string>>;
   getMergeDraft(workflowId: string): Promise<Result<DuplicateMergePreview>>;
   findReadyMergeDraft(pairId: string): Promise<Result<DuplicateMergePreview | undefined>>;
-  confirmMerge(draft: DuplicateMergeDraft, linkRepairPlan: LinkRepairPlan): Promise<Result<DuplicateMergeOperation>>;
+  confirmMerge(draft: DuplicateMergeDraft): Promise<Result<DuplicateMergeOperation>>;
   getRecoveryOperations(): DuplicateMergeOperation[];
   resumeMerge(operationId: string): Promise<Result<DuplicateMergeOperation>>;
   discardRecovery(operationId: string): Promise<Result<void>>;
@@ -185,7 +185,7 @@ export class WorkbenchApplication {
       startMerge: (pairId, canonicalNodeId) => this.deps.mergeDraftGeneration.start(pairId, canonicalNodeId),
       getMergeDraft: (id) => this.deps.mergeDraftGeneration.getDraft(id),
       findReadyMergeDraft: (pairId) => this.deps.mergeDraftGeneration.findReadyDraft(pairId),
-      confirmMerge: (draft, plan) => this.deps.duplicateMergeService.confirmMerge(draft, plan),
+      confirmMerge: (draft) => this.deps.duplicateMergeService.confirmMerge(draft),
       getRecoveryOperations: () => this.deps.duplicateMergeService.getRecoveryOperations(),
       resumeMerge: (id) => this.deps.duplicateMergeService.resumeMerge(id),
       discardRecovery: (id) => this.deps.duplicateMergeService.discardRecovery(id),
