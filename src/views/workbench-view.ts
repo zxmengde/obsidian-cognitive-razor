@@ -123,6 +123,7 @@ export class WorkbenchView extends ItemView {
   private noteFeedbackError = false;
   private verifyIssues: VerifyIssue[] = [];
   private verifyFixBusy = false;
+  private selectedVerifyIndex: number | null = null;
 
   // ---- 队列状态 ----
   private queueSnapshot: QueueSnapshot = { paused: false, tasks: [] };
@@ -236,9 +237,15 @@ export class WorkbenchView extends ItemView {
   async setActiveFile(file: TFile | null): Promise<void> {
     const prevPath = this.activeFile?.path ?? null;
     const nextPath = file?.path ?? null;
+    // 从编辑区切到工作台侧栏点击按钮时，Obsidian 会在 mousedown 阶段触发 active-leaf-change
+    // 但当前笔记并未变化；若此时重绘整个当前笔记区（el.empty()），会销毁按钮并吞掉第一次点击。
+    if (prevPath === nextPath && (nextPath === null ? this.activeNoteInfo === null : this.activeNoteInfo?.path === nextPath)) {
+      return;
+    }
     this.activeFile = file;
     if (prevPath !== nextPath) {
       this.inlinePanel = "none";
+      this.selectedVerifyIndex = null;
       this.expandCandidates = [];
       this.expandChecked.clear();
       this.expandError = "";
@@ -677,8 +684,20 @@ export class WorkbenchView extends ItemView {
 
   private renderExpandPanel(parent: HTMLElement): void {
     const panel = parent.createDiv({ cls: "cr-inline-panel cr-expand-panel" });
+    const actionableIndices: number[] = [];
+    this.expandCandidates.forEach((candidate, idx) => {
+      if (!candidate.exists || candidate.update) actionableIndices.push(idx);
+    });
+
     const head = panel.createDiv({ cls: "cr-inline-panel__head" });
-    head.createSpan({ text: "拓展候选" });
+    const titleWrap = head.createDiv({ cls: "cr-inline-panel__title" });
+    titleWrap.createSpan({ text: "拓展候选" });
+    if (!this.expandLoading && !this.expandError && this.expandCandidates.length > 0) {
+      titleWrap.createSpan({
+        cls: "cr-muted-hint",
+        text: `（可选 ${actionableIndices.length}/${this.expandCandidates.length}）`,
+      });
+    }
     const closeBtn = head.createEl("button", {
       cls: "cr-btn-link",
       text: "收起",
@@ -702,14 +721,79 @@ export class WorkbenchView extends ItemView {
       return;
     }
 
+    // 批量选择工具栏：全选 / 取消全选，以及多类型时的按类型快选。
+    if (actionableIndices.length > 0) {
+      const toolbar = panel.createDiv({ cls: "cr-expand-toolbar" });
+      const allSelected = actionableIndices.every((idx) => this.expandChecked.has(idx));
+      const selectAllBtn = toolbar.createEl("button", {
+        cls: "cr-btn-link",
+        text: allSelected ? "取消全选" : "全选",
+        attr: { type: "button", "data-expand-select": "all" },
+      });
+      selectAllBtn.addEventListener("click", () => {
+        if (allSelected) {
+          this.expandChecked.clear();
+        } else {
+          for (const idx of actionableIndices) this.expandChecked.add(idx);
+        }
+        this.renderNoteSection();
+      });
+
+      const byType = new Map<CRType, number[]>();
+      for (const idx of actionableIndices) {
+        const type = this.expandCandidates[idx].type;
+        let bucket = byType.get(type);
+        if (!bucket) {
+          bucket = [];
+          byType.set(type, bucket);
+        }
+        bucket.push(idx);
+      }
+      if (byType.size > 1) {
+        for (const [type, indices] of byType) {
+          const typeSelected = indices.every((idx) => this.expandChecked.has(idx));
+          const typeBtn = toolbar.createEl("button", {
+            cls: `cr-btn-link${typeSelected ? " is-active" : ""}`,
+            text: `${CR_TYPE_LABELS[type]}（${indices.length}）`,
+            attr: { type: "button", "data-expand-select-type": type },
+          });
+          typeBtn.addEventListener("click", () => {
+            if (typeSelected) {
+              for (const idx of indices) this.expandChecked.delete(idx);
+            } else {
+              for (const idx of indices) this.expandChecked.add(idx);
+            }
+            this.renderNoteSection();
+          });
+        }
+      }
+
+      if (this.expandChecked.size > 0 && !allSelected) {
+        const clearBtn = toolbar.createEl("button", {
+          cls: "cr-btn-link",
+          text: "清空",
+          attr: { type: "button", "data-expand-select": "none" },
+        });
+        clearBtn.addEventListener("click", () => {
+          this.expandChecked.clear();
+          this.renderNoteSection();
+        });
+      }
+    }
+
     const list = panel.createDiv({ cls: "cr-expand-list" });
     this.expandCandidates.forEach((candidate, idx) => {
+      const disabled = candidate.exists && !candidate.update;
+      const checked = this.expandChecked.has(idx);
       const row = list.createEl("label", {
-        cls: `cr-expand-row${candidate.exists && !candidate.update ? " is-exists" : ""}`,
+        cls: `cr-expand-row${disabled ? " is-exists" : ""}${checked ? " is-selected" : ""}`,
       });
-      const cb = row.createEl("input", { attr: { type: "checkbox" } });
-      cb.disabled = candidate.exists && !candidate.update;
-      cb.checked = this.expandChecked.has(idx);
+      const cb = row.createEl("input", {
+        cls: "cr-compact-check",
+        attr: { type: "checkbox" },
+      });
+      cb.disabled = disabled;
+      cb.checked = checked;
       cb.addEventListener("change", () => {
         if (cb.checked) this.expandChecked.add(idx);
         else this.expandChecked.delete(idx);
@@ -717,7 +801,13 @@ export class WorkbenchView extends ItemView {
       });
       const body = row.createDiv({ cls: "cr-expand-row__body" });
       body.createSpan({ cls: "cr-badge cr-badge--type", text: CR_TYPE_LABELS[candidate.type] });
-      body.createSpan({ text: formatConceptName(candidate.name) });
+      const titleEl = body.createSpan({ cls: "cr-expand-row__name" });
+      if (candidate.name.chinese && candidate.name.english) {
+        titleEl.createSpan({ text: candidate.name.chinese });
+        titleEl.createSpan({ cls: "cr-expand-row__en", text: ` (${candidate.name.english})` });
+      } else {
+        titleEl.setText(formatConceptName(candidate.name));
+      }
       if (candidate.exists) {
         body.createSpan({ cls: "cr-badge", text: "已存在" });
       }
@@ -734,7 +824,12 @@ export class WorkbenchView extends ItemView {
     });
 
     const selected = this.expandCandidates.filter((_, idx) => this.expandChecked.has(idx));
-    const confirmBtn = panel.createEl("button", {
+    const footer = panel.createDiv({ cls: "cr-inline-panel__footer" });
+    footer.createSpan({
+      cls: "cr-muted-hint",
+      text: actionableIndices.length > 0 ? `已选 ${selected.length} / ${actionableIndices.length}` : "全部已在库中",
+    });
+    const confirmBtn = footer.createEl("button", {
       cls: "mod-cta cr-wb-mini-btn",
       text: `${selected.some((c) => c.update) ? (selected.every((c) => c.update) ? "更新选中" : "创建并更新") : "创建选中"}${selected.length > 0 ? `（${selected.length}）` : ""}`,
       attr: { type: "button" },
@@ -888,10 +983,14 @@ export class WorkbenchView extends ItemView {
 
     const list = wrap.createDiv({ cls: "cr-verify-issues__list" });
     for (const issue of this.verifyIssues) {
+      const isSelected = this.selectedVerifyIndex === issue.index;
       const row = list.createDiv({
-        cls: `cr-verify-issue${issue.checked ? " is-checked" : ""}`,
+        cls: `cr-verify-issue${issue.checked ? " is-checked" : ""}${isSelected ? " is-selected" : ""}`,
       });
-      const cb = row.createEl("input", { attr: { type: "checkbox" } });
+      const cb = row.createEl("input", {
+        cls: "cr-compact-check",
+        attr: { type: "checkbox", "aria-label": `标记已处理：${issue.title}` },
+      });
       cb.checked = issue.checked;
       cb.addEventListener("change", () => {
         void this.toggleIssue(file, issue, cb.checked);
@@ -903,6 +1002,8 @@ export class WorkbenchView extends ItemView {
         attr: { type: "button" },
       });
       titleBtn.addEventListener("click", () => {
+        this.selectedVerifyIndex = issue.index;
+        this.renderNoteSection();
         void this.port.jumpToVerifyIssue?.(file, issue);
       });
     }

@@ -779,6 +779,52 @@ describe("WorkbenchView", () => {
     expect(mock.port.retryTask).toHaveBeenCalledWith("t-uncertain", true);
     await view.onClose();
   });
+
+  it("opens expand panel on first click even if same active file re-emits, and supports select-all and per-type selection", async () => {
+    const mock = createMockWorkbenchPort();
+    const file = makeFile("C-知识库/1-领域/化学 (Chemistry).md");
+    vi.mocked(mock.port.getExpandCandidates).mockResolvedValue(
+      ok([
+        { name: { chinese: "无机化学", english: "Inorganic Chemistry" }, type: "domain", coreDefinition: "", source: "hierarchical-expand", parents: [], exists: false },
+        { name: { chinese: "有机化学", english: "Organic Chemistry" }, type: "domain", coreDefinition: "", source: "hierarchical-expand", parents: [], exists: true },
+        { name: { chinese: "化学键的本质", english: "Nature of the Chemical Bond" }, type: "issue", coreDefinition: "", source: "hierarchical-expand", parents: [], exists: false },
+      ]),
+    );
+
+    const view = new WorkbenchView(new WorkspaceLeaf(), mock.port);
+    await view.onOpen();
+    await view.setActiveFile(file);
+
+    // 模拟从编辑区点击侧栏时 Obsidian 在 mousedown 再次推送同一文件：按钮 DOM 不应被销毁重绘。
+    const expandBtnBefore = Array.from(view.contentEl.querySelectorAll("button")).find(
+      (b) => b.textContent === "拓展笔记",
+    )!;
+    await view.setActiveFile(file);
+    const expandBtnAfter = Array.from(view.contentEl.querySelectorAll("button")).find(
+      (b) => b.textContent === "拓展笔记",
+    )!;
+    expect(expandBtnAfter).toBe(expandBtnBefore);
+
+    // 单击一次即展开拓展面板并加载候选
+    expandBtnAfter.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(view.contentEl.querySelector(".cr-expand-panel")).not.toBeNull();
+
+    // 点击「全选」仅选中可操作的 2 项（跳过已存在的有机化学）
+    const selectAllBtn = view.contentEl.querySelector<HTMLButtonElement>('[data-expand-select="all"]')!;
+    expect(selectAllBtn.textContent).toBe("全选");
+    selectAllBtn.click();
+    expect(view.contentEl.textContent).toContain("创建选中（2）");
+    expect(view.contentEl.querySelector<HTMLButtonElement>('[data-expand-select="all"]')!.textContent).toBe("取消全选");
+
+    // 取消全选后按类型快选「议题（1）」
+    view.contentEl.querySelector<HTMLButtonElement>('[data-expand-select="all"]')!.click();
+    expect(view.contentEl.textContent).toContain("已选 0 / 2");
+    view.contentEl.querySelector<HTMLButtonElement>('[data-expand-select-type="issue"]')!.click();
+    expect(view.contentEl.textContent).toContain("创建选中（1）");
+    await view.onClose();
+  });
 });
 
 describe("CRSettingsTab", () => {

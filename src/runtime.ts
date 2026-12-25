@@ -766,7 +766,14 @@ export class PluginRuntime {
         };
       },
       subscribeActiveFile: (listener) => {
-        const emit = (): void => listener(this.app.workspace.getActiveFile());
+        let lastPath = this.app.workspace.getActiveFile()?.path ?? null;
+        const emit = (): void => {
+          const next = this.app.workspace.getActiveFile();
+          const nextPath = next?.path ?? null;
+          if (nextPath === lastPath) return;
+          lastPath = nextPath;
+          listener(next);
+        };
         const r1 = this.app.workspace.on("active-leaf-change", emit);
         const r2 = this.app.workspace.on("file-open", emit);
         return () => {

@@ -261,11 +261,13 @@ button.cr-section-toggle:not(.clickable-icon) {
   gap: 4px;
 }
 
-.cr-type-chip {
+button.cr-type-chip:not(.clickable-icon) {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   padding: 3px 8px;
+  height: auto;
+  box-shadow: none;
   border-radius: var(--radius-s);
   border: 1px solid var(--background-modifier-border);
   background: var(--background-primary);
@@ -274,7 +276,7 @@ button.cr-section-toggle:not(.clickable-icon) {
   cursor: pointer;
 }
 
-.cr-type-chip.is-selected {
+button.cr-type-chip.is-selected:not(.clickable-icon) {
   border-color: var(--interactive-accent);
   background: var(--interactive-accent);
   color: var(--text-on-accent);
@@ -333,8 +335,8 @@ button.cr-section-toggle:not(.clickable-icon) {
 .cr-inline-panel {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px;
+  gap: 8px;
+  padding: 10px;
   border-radius: var(--radius-m);
   background: var(--background-secondary);
   border: 1px solid var(--background-modifier-border);
@@ -349,28 +351,84 @@ button.cr-section-toggle:not(.clickable-icon) {
   font-size: var(--font-ui-smaller);
 }
 
+.cr-inline-panel__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.cr-inline-panel__footer {
+  padding-top: 6px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
 .cr-revise-input {
   width: 100%;
   resize: vertical;
   font-size: var(--font-ui-small);
 }
 
+/* 紧凑复选框：对齐行首文字，避免 Obsidian 主题默认圆形大复选框撑乱行高 */
+.cr-workbench input[type="checkbox"].cr-compact-check {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  margin: 2px 0 0;
+  cursor: pointer;
+}
+
+.cr-expand-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.cr-expand-toolbar button.cr-btn-link.is-active:not(.clickable-icon) {
+  font-weight: 600;
+  text-decoration: underline;
+}
+
 .cr-expand-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
 .cr-expand-row {
   display: flex;
   align-items: flex-start;
-  gap: 6px;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: var(--radius-s);
   font-size: var(--font-ui-smaller);
+  line-height: 1.4;
   cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.cr-expand-row:hover {
+  background: var(--background-modifier-hover);
+}
+
+.cr-expand-row.is-selected {
+  background: color-mix(in srgb, var(--interactive-accent) 10%, transparent);
 }
 
 .cr-expand-row.is-exists {
-  opacity: 0.65;
+  opacity: 0.55;
+  cursor: default;
+}
+
+.cr-expand-row.is-exists:hover {
+  background: transparent;
 }
 
 .cr-expand-row__update {
@@ -378,10 +436,21 @@ button.cr-section-toggle:not(.clickable-icon) {
 }
 
 .cr-expand-row__body {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
-  align-items: center;
+  align-items: baseline;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 3px 6px;
+}
+
+.cr-expand-row__name {
+  color: var(--text-normal);
+  word-break: break-word;
+}
+
+.cr-expand-row__en {
+  color: var(--text-muted);
 }
 
 /* 核查问题清单 */
@@ -403,38 +472,62 @@ button.cr-section-toggle:not(.clickable-icon) {
 .cr-verify-issues__list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .cr-verify-issue {
   display: flex;
   align-items: flex-start;
-  gap: 6px;
-  padding: 4px 6px;
+  gap: 8px;
+  padding: 5px 6px;
   border-radius: var(--radius-s);
-  background: var(--background-secondary);
+  border-left: 2px solid transparent;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 
-.cr-verify-issue.is-checked .cr-verify-issue__title {
+.cr-verify-issue:hover {
+  background: var(--background-modifier-hover);
+}
+
+.cr-verify-issue.is-selected {
+  border-left-color: var(--interactive-accent);
+  background: color-mix(in srgb, var(--interactive-accent) 8%, transparent);
+}
+
+.cr-verify-issue.is-checked {
+  opacity: 0.65;
+}
+
+.cr-verify-issue.is-checked button.cr-verify-issue__title:not(.clickable-icon) {
   text-decoration: line-through;
   color: var(--text-muted);
 }
 
-.cr-verify-issue__title {
+/* 必须加 button...:not(.clickable-icon) 压过 Obsidian 默认按钮的灰底、边框与居中样式 */
+button.cr-verify-issue__title:not(.clickable-icon) {
   flex: 1 1 auto;
+  min-width: 0;
+  display: block;
+  justify-content: flex-start;
   text-align: left;
   border: none;
   box-shadow: none;
   background: transparent;
   padding: 0;
+  margin: 0;
   height: auto;
+  min-height: 0;
+  font-weight: 400;
+  line-height: 1.45;
   color: var(--text-normal);
   font-size: var(--font-ui-smaller);
   white-space: normal;
+  word-break: break-word;
   cursor: pointer;
 }
 
-.cr-verify-issue__title:hover {
+button.cr-verify-issue__title:not(.clickable-icon):hover {
+  background: transparent;
   color: var(--text-accent);
 }
 
