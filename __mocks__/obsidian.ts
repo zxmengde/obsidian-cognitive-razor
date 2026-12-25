@@ -20,6 +20,12 @@ export class Plugin {
     async loadData(): Promise<unknown> { return null; }
     async saveData(_data: unknown): Promise<void> {}
     addCommand(_command: unknown): unknown { return {}; }
+    addSettingTab(_tab: unknown): void {}
+    addStatusBarItem(): HTMLElement & ObsidianElement {
+        return augment(document.createElement("div"));
+    }
+    registerView(_type: string, _creator: unknown): void {}
+    register(_cb: () => unknown): void {}
     registerEvent(_event: unknown): void {}
     registerInterval(_interval: unknown): void {}
     registerDomEvent(_el: unknown, _type: string, _callback: unknown): void {}
@@ -46,8 +52,9 @@ export interface ObsidianElement extends HTMLElement {
     setText(text: string): void;
     addClass(...classes: string[]): void;
     removeClass(...classes: string[]): void;
-    createDiv(options?: DomOptions): HTMLDivElement;
-    createEl<K extends keyof HTMLElementTagNameMap>(tag: K, options?: DomOptions): HTMLElementTagNameMap[K];
+    createDiv(options?: DomOptions): HTMLDivElement & ObsidianElement;
+    createSpan(options?: DomOptions): HTMLSpanElement & ObsidianElement;
+    createEl<K extends keyof HTMLElementTagNameMap>(tag: K, options?: DomOptions): HTMLElementTagNameMap[K] & ObsidianElement;
 }
 
 function applyOptions<T extends HTMLElement>(el: T, options: DomOptions | undefined): T {
@@ -68,10 +75,15 @@ export function augment<T extends HTMLElement>(el: T): T & ObsidianElement {
         target.appendChild(child);
         return augment(child);
     };
+    target.createSpan = (options?: DomOptions) => {
+        const child = applyOptions(document.createElement("span"), options);
+        target.appendChild(child);
+        return augment(child);
+    };
     target.createEl = <K extends keyof HTMLElementTagNameMap>(tag: K, options?: DomOptions) => {
         const child = applyOptions(document.createElement(tag), options);
         target.appendChild(child);
-        return augment(child) as HTMLElementTagNameMap[K];
+        return augment(child) as HTMLElementTagNameMap[K] & ObsidianElement;
     };
     return target;
 }
@@ -621,4 +633,144 @@ export class TFolder {
 
 export function requestUrl(_request: unknown): Promise<unknown> {
     return Promise.resolve({ json: {}, text: "", status: 200 });
+}
+
+export class WorkspaceLeaf {
+    view: unknown = null;
+}
+
+export class ItemView {
+    app: unknown;
+    leaf: WorkspaceLeaf;
+    containerEl: HTMLElement & ObsidianElement;
+    contentEl: HTMLElement & ObsidianElement;
+
+    constructor(leaf: WorkspaceLeaf) {
+        this.leaf = leaf;
+        this.containerEl = augment(document.createElement("div"));
+        this.containerEl.createDiv({ cls: "view-header" });
+        this.contentEl = this.containerEl.createDiv({ cls: "view-content" });
+    }
+
+    getViewType(): string { return ""; }
+    getDisplayText(): string { return ""; }
+    getIcon(): string { return "document"; }
+    async onOpen(): Promise<void> {}
+    async onClose(): Promise<void> {}
+    registerEvent(_event: unknown): void {}
+    registerDomEvent(_el: unknown, _type: string, _cb: unknown): void {}
+}
+
+export class MarkdownView {
+    file: TFile | null = null;
+    editor: unknown = null;
+}
+
+export abstract class SuggestModal<T> extends Modal {
+    inputEl: HTMLInputElement;
+    resultContainerEl: HTMLDivElement & ObsidianElement;
+
+    constructor(app: unknown) {
+        super(app);
+        this.inputEl = document.createElement("input");
+        this.inputEl.type = "text";
+        this.resultContainerEl = augment(document.createElement("div"));
+        this.contentEl.append(this.inputEl, this.resultContainerEl);
+    }
+
+    setPlaceholder(placeholder: string): void { this.inputEl.placeholder = placeholder; }
+    setInstructions(_instructions: Array<{ command: string; purpose: string }>): void {}
+    abstract getSuggestions(query: string): T[] | Promise<T[]>;
+    abstract renderSuggestion(value: T, el: HTMLElement): void;
+    abstract onChooseSuggestion(item: T, evt: MouseEvent | KeyboardEvent): void;
+}
+
+function parseYamlScalar(raw: string): unknown {
+    const trimmed = raw.trim();
+    if (trimmed === "" || trimmed === "null" || trimmed === "~") return null;
+    if (trimmed === "true") return true;
+    if (trimmed === "false") return false;
+    if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) return Number(trimmed);
+    if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+        if (trimmed.startsWith('"')) {
+            try { return JSON.parse(trimmed); } catch { return trimmed.slice(1, -1); }
+        }
+        return trimmed.slice(1, -1).replace(/''/g, "'");
+    }
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+        const inner = trimmed.slice(1, -1).trim();
+        if (!inner) return [];
+        const items: unknown[] = [];
+        let cur = "";
+        let quote: string | null = null;
+        for (let i = 0; i < inner.length; i++) {
+            const ch = inner[i];
+            if (quote) {
+                cur += ch;
+                if (ch === quote && inner[i - 1] !== "\\") quote = null;
+            } else if (ch === '"' || ch === "'") {
+                quote = ch;
+                cur += ch;
+            } else if (ch === ",") {
+                items.push(parseYamlScalar(cur));
+                cur = "";
+            } else {
+                cur += ch;
+            }
+        }
+        if (cur.trim()) items.push(parseYamlScalar(cur));
+        return items;
+    }
+    return trimmed;
+}
+
+/** 测试用轻量 YAML 解析（生产环境使用 Obsidian 原生 parseYaml）。 */
+export function parseYaml(yaml: string): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    const lines = yaml.replace(/\r\n/g, "\n").split("\n");
+    let currentKey: string | null = null;
+    for (const rawLine of lines) {
+        if (!rawLine.trim() || rawLine.trim().startsWith("#")) continue;
+        const listMatch = rawLine.match(/^\s+-\s+(.*)$/);
+        if (listMatch && currentKey) {
+            if (!Array.isArray(out[currentKey])) out[currentKey] = [];
+            (out[currentKey] as unknown[]).push(parseYamlScalar(listMatch[1]));
+            continue;
+        }
+        const kv = rawLine.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
+        if (!kv) continue;
+        const key = kv[1];
+        const rest = kv[2].trim();
+        currentKey = key;
+        if (rest === "") {
+            out[key] = [];
+        } else {
+            out[key] = parseYamlScalar(rest);
+        }
+    }
+    return out;
+}
+
+function formatYamlScalar(value: unknown): string {
+    if (value === null || value === undefined) return "null";
+    if (typeof value === "boolean" || typeof value === "number") return String(value);
+    const s = String(value);
+    if (s === "" || /[:#[\]{}&*!|>'"%@`\n]/.test(s) || /^\s|\s$/.test(s)) {
+        return JSON.stringify(s);
+    }
+    return s;
+}
+
+/** 测试用轻量 YAML 序列化（生产环境使用 Obsidian 原生 stringifyYaml）。 */
+export function stringifyYaml(obj: Record<string, unknown>): string {
+    const lines: string[] = [];
+    for (const [k, v] of Object.entries(obj)) {
+        if (v === undefined) continue;
+        if (Array.isArray(v)) {
+            lines.push(`${k}: [${v.map((item) => formatYamlScalar(item)).join(", ")}]`);
+        } else {
+            lines.push(`${k}: ${formatYamlScalar(v)}`);
+        }
+    }
+    return `${lines.join("\n")}\n`;
 }
