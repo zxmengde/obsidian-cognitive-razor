@@ -331,7 +331,8 @@ function rewriteLinkTarget(whole: string, newPath: string): string | undefined {
     const alias = inner.includes("|") ? inner.slice(inner.indexOf("|") + 1) : undefined;
     const heading = inner.split("|")[0].split("#").slice(1).join("#");
     const encoded = encodeInternalPath(newPath);
-    const label = (alias ?? newPath.replace(/\.md$/i, "")).replace(/[\\[\]*_`]/g, (c) => `\\${c}`);
+    const defaultLabel = (newPath.split("/").pop() ?? newPath).replace(/\.md$/i, "");
+    const label = (alias ?? defaultLabel).replace(/[\\[\]*_`]/g, (c) => `\\${c}`);
     const fragment = heading ? `#${encodeURIComponent(heading).replace(/%5E/gi, "^")}` : "";
     return `${prefix}[${label}](${encoded}${fragment})`;
   }
