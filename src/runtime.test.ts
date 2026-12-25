@@ -98,7 +98,12 @@ describe("PluginRuntime v1 compatibility & startup", () => {
       path.join(dataDir, "vectors", "index.json"),
       JSON.stringify({
         version: "1.0.0",
-        embeddingProfile: "embed-qwen3|openai-embeddings|https://api.mengde.me/v1|group/qwen3-embedding-4b|",
+        embeddingProfile: JSON.stringify({
+          providerId: "embed-qwen3",
+          endpoint: "https://api.mengde.me/v1",
+          apiFormat: "openai-embeddings",
+          model: "group/qwen3-embedding-4b",
+        }),
         embeddingModel: "group/qwen3-embedding-4b",
         dimensions: 4,
         concepts: {
@@ -244,10 +249,32 @@ describe("PluginRuntime v1 compatibility & startup", () => {
     try {
       expect(runtime.isReady).toBe(true);
 
-      // 1. 验证 v1 向量已自动迁移到 vectors.bin + vectors-meta.json
+      // 1. 验证 v1 向量已自动迁移到 vectors.bin + vectors-meta.json，且修改无关设置不清空向量（P0 #1 回归）
       expect(runtime.vectorStore.getEntryCount()).toBe(2);
       const binStat = await stat(path.join(dataDir, "vectors.bin"));
       expect(binStat.size).toBe(2 * 4 * 4); // 2 entries * 4 dims * 4 bytes (Float32)
+
+      await settingsStore.updateSettings({ logLevel: "debug" });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(runtime.vectorStore.getEntryCount()).toBe(2);
+
+      // 1b. 验证删除 Provider 不会复活（P1 #4 回归）
+      const cur = settingsStore.getSettings();
+      const nextProviders = { ...cur.providers };
+      delete nextProviders["google-search"];
+      const nextTaskModels = { ...cur.taskModels };
+      for (const k of Object.keys(nextTaskModels) as Array<keyof typeof nextTaskModels>) {
+        if (nextTaskModels[k].providerId === "google-search") {
+          nextTaskModels[k] = { ...nextTaskModels[k], providerId: "" };
+        }
+      }
+      const delRes = await settingsStore.updateSettings({
+        providers: nextProviders,
+        defaultProviderId: "",
+        taskModels: nextTaskModels,
+      });
+      expect(delRes.ok).toBe(true);
+      expect(settingsStore.getSettings().providers["google-search"]).toBeUndefined();
 
       // 2. 验证 v1 duplicate-pairs.json 正常加载
       const wb = runtime.createWorkbenchPort();
@@ -269,7 +296,6 @@ describe("PluginRuntime v1 compatibility & startup", () => {
 
       const sp = runtime.createSettingsPort();
       const pub = sp.exportPublicSettings() as { providers: Record<string, { apiKey: string }> };
-      expect(pub.providers["google-search"].apiKey).toBe("");
       expect(pub.providers["embed-qwen3"].apiKey).toBe("");
 
       // 5. 验证维护诊断报告能看见待清理的旧向量文件
@@ -282,5 +308,20 @@ describe("PluginRuntime v1 compatibility & startup", () => {
     } finally {
       await runtime.dispose();
     }
+  });
+
+  it("refuses overwriting corrupt data.json on subsequent updateSettings (P1 #5 regression)", async () => {
+    const saveSpy = vi.fn(async () => {});
+    const mockPlugin = {
+      loadData: async () => undefined,
+      saveData: saveSpy,
+    } as unknown as Plugin;
+    const store = new SettingsStore(mockPlugin);
+    const loaded = await store.loadSettings();
+    expect(loaded.ok).toBe(false);
+
+    const updated = await store.updateSettings({ logLevel: "debug" });
+    expect(updated.ok).toBe(false);
+    expect(saveSpy).not.toHaveBeenCalled();
   });
 });

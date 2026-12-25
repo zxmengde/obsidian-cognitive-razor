@@ -669,6 +669,7 @@ export class MarkdownView {
 export abstract class SuggestModal<T> extends Modal {
     inputEl: HTMLInputElement;
     resultContainerEl: HTMLDivElement & ObsidianElement;
+    emptyStateText = "";
 
     constructor(app: unknown) {
         super(app);

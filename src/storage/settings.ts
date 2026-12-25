@@ -459,6 +459,8 @@ export class SettingsStore implements ISettingsStore {
   private settings: PluginSettings = createDefaultSettings();
   private readonly listeners = new Set<(settings: PluginSettings) => void>();
   private mutationQueue: Promise<void> = Promise.resolve();
+  /** 当磁盘 data.json 损坏或不可读时阻止覆盖写回，直至成功重载或显式重置。 */
+  private diskCorrupt = false;
 
   constructor(
     private readonly plugin: Pick<Plugin, "loadData" | "saveData">,
@@ -479,27 +481,32 @@ export class SettingsStore implements ISettingsStore {
       try {
         raw = await this.plugin.loadData();
       } catch (error) {
+        this.diskCorrupt = true;
         this.logger?.error("SettingsStore", "读取 data.json 失败，已保留内存安全默认配置", error);
         return err("E303_STORAGE_ERROR", "设置文件无法读取或已损坏；已保留当前内存配置，未覆盖磁盘", error);
       }
 
       // Obsidian 在文件不存在时返回 null；文件损坏或不可读时返回 undefined。
       if (raw === null) {
+        this.diskCorrupt = false;
         this.settings = createDefaultSettings();
         this.notify();
         return ok(cloneSettings(this.settings));
       }
       if (raw === undefined) {
+        this.diskCorrupt = true;
         this.logger?.warn("SettingsStore", "data.json 不可读或不是有效 JSON，已保留内存配置");
         return err("E303_STORAGE_ERROR", "设置文件无法读取或不是有效 JSON；已保留当前内存配置，未覆盖磁盘");
       }
 
       const normalized = normalizeSettings(raw, false);
       if (!normalized.ok) {
+        this.diskCorrupt = true;
         this.logger?.warn("SettingsStore", "data.json 校验未通过，未覆盖磁盘", { code: normalized.error.code, message: normalized.error.message });
         return err("E303_STORAGE_ERROR", `设置文件校验失败: ${normalized.error.message}`, normalized.error);
       }
 
+      this.diskCorrupt = false;
       this.settings = normalized.value;
       this.notify();
       return ok(cloneSettings(this.settings));
@@ -520,7 +527,8 @@ export class SettingsStore implements ISettingsStore {
       }
       if (patch.providers !== undefined) {
         if (!isRecord(patch.providers)) return err("E101_INVALID_INPUT", "providers 必须是对象");
-        merged.providers = { ...current.providers, ...cloneValue(patch.providers) };
+        // providers 是完整集合映射，直接替换以支持删除与重命名服务。
+        merged.providers = cloneValue(patch.providers);
       }
       if (patch.taskModels !== undefined) {
         if (!isRecord(patch.taskModels)) return err("E101_INVALID_INPUT", "taskModels 必须是对象");
@@ -570,7 +578,27 @@ export class SettingsStore implements ISettingsStore {
     return run;
   }
 
+  /** 显式备份重置后解除磁盘损坏写保护并恢复默认设置。 */
+  async resetToDefaults(): Promise<Result<PluginSettings>> {
+    return this.enqueue(async () => {
+      this.diskCorrupt = false;
+      const defaults = createDefaultSettings();
+      try {
+        await this.plugin.saveData(defaults);
+      } catch (error) {
+        this.logger?.error("SettingsStore", "重置 data.json 失败", error);
+        return err("E303_STORAGE_ERROR", "重置设置失败", error);
+      }
+      this.settings = defaults;
+      this.notify();
+      return ok(cloneSettings(this.settings));
+    });
+  }
+
   private async persist(next: PluginSettings): Promise<Result<PluginSettings>> {
+    if (this.diskCorrupt) {
+      return err("E303_STORAGE_ERROR", "磁盘上的 data.json 尚未修复，为防止数据丢失已阻止覆盖写入；请先修复或执行备份并重置");
+    }
     if (JSON.stringify(this.settings) === JSON.stringify(next)) {
       return ok(cloneSettings(this.settings));
     }

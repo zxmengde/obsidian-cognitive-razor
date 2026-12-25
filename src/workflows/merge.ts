@@ -13,7 +13,7 @@
  * - Non-blocking background `reindexNote(canonicalFile.path)` after trash & cleanup
  */
 
-import { readFile } from "node:fs/promises";
+import { readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import type { App, TFile } from "obsidian";
 import { getSectionHeadingsForType } from "../shared/stages";
@@ -52,6 +52,10 @@ import type { TaskExecutionContext, TaskQueue } from "./queue";
 export const MERGE_OPERATIONS_RELATIVE_PATH = path.join("data", "duplicate-merge-operations.json");
 export const MERGE_DRAFTS_RELATIVE_DIR = path.join("data", "merge-drafts");
 export const MERGE_OPERATIONS_VERSION = "1.0.0" as const;
+
+export function mergeWorkflowId(pairId: string): string {
+  return `merge-${pairId.replace(/[^a-zA-Z0-9._-]+/g, "_")}`;
+}
 
 const MERGE_PHASES: ReadonlySet<string> = new Set([
   "prepared",
@@ -1314,6 +1318,8 @@ export class DuplicateMergeEngine {
         this.store.operations.push(operation);
         return cp;
       }
+      // 合并完成后清理磁盘草稿文件，避免下次重启误把旧草稿标为待审阅。
+      await unlink(this.getDraftPath(preview.pairId)).catch(() => undefined);
       onPhase?.("completed");
 
       // 非阻塞加速：异步后台刷新主笔记向量，弹窗立即关闭而不卡在嵌入冷启动。

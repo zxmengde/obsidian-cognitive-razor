@@ -400,7 +400,7 @@ export class VerifyCardsWorkflow {
     const sanitized = sanitizeStructuredValue(validated.value);
     const rawPatches = Array.isArray(sanitized.patches) ? sanitized.patches : [];
     const normalizedPatches = mode === "revise"
-      ? rawPatches.map((patch) => ({ ...patch, issueIndex: 1 }))
+      ? rawPatches.map(({ issueIndex: _ignored, ...rest }) => rest)
       : rawPatches;
 
     const anchored = this.deps.patchPort.anchorPatches(raw, normalizedPatches, issues);

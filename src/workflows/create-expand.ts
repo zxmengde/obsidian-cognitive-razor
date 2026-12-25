@@ -108,7 +108,7 @@ export interface RendererPort {
     stageId: WriteTaskStageId,
     renderedSection: string,
   ): string;
-  stripForEmbedding(rawContent: string): string;
+  stripForEmbedding(rawContent: string, frontmatter?: CRFrontmatter): string;
   renderMarkdown?(frontmatter: CRFrontmatter, body: string, existingRaw?: string): string;
 }
 
@@ -632,6 +632,7 @@ export class CreateExpandWorkflow {
     if (!prompt.ok) return prompt;
 
     context.updateProgress("正在生成标签与别名");
+    let receivedTagChars = 0;
     const response = await this.deps.llm.chat({
       providerId: resolved.value.providerId,
       providerSnapshot: resolved.value.provider,
@@ -649,7 +650,10 @@ export class CreateExpandWorkflow {
       response_format: this.deps.schemaValidator.getSchema("tag"),
       capabilities: resolved.value.capabilities,
       signal: context.signal,
-      onProgress: (delta) => context.updateProgress(`生成标签 · 已接收 ${delta.length} 字符`),
+      onProgress: (delta) => {
+        receivedTagChars += delta.length;
+        context.updateProgress(`生成标签 · 已接收 ${receivedTagChars} 字符`);
+      },
     });
     if (context.signal.aborted) return err("E207_PROVIDER_ABORTED", "标签任务已取消");
     if (!response.ok) return response;
@@ -791,7 +795,7 @@ export class CreateExpandWorkflow {
     const embedConfig = this.deps.llm.resolveTaskConfig(settings, "index");
     if (!embedConfig.ok) return embedConfig;
 
-    const cleanBody = this.safeStripForEmbedding(body);
+    const cleanBody = this.safeStripForEmbedding(body, frontmatter);
     if (!cleanBody) return err("E101_INVALID_INPUT", "当前笔记正文为空，无法执行抽象拓展");
 
     const embedRes = await this.deps.llm.embed({
@@ -946,7 +950,7 @@ export class CreateExpandWorkflow {
       return err("E102_CONFIG_ERROR", "当前服务已禁用嵌入接口");
     }
 
-    const semanticText = this.safeStripForEmbedding(raw);
+    const semanticText = this.safeStripForEmbedding(raw, frontmatter);
     if (!semanticText) {
       return ok({ indexed: false, reused: false, skipped: true, uid: frontmatter.cruid });
     }
@@ -1052,9 +1056,9 @@ export class CreateExpandWorkflow {
     return `${providerId}:${format}:${baseUrl ?? ""}:${dimension ?? "default"}`;
   }
 
-  private safeStripForEmbedding(raw: string): string {
+  private safeStripForEmbedding(raw: string, frontmatter?: CRFrontmatter): string {
     try {
-      return this.deps.renderer.stripForEmbedding(raw).trim();
+      return this.deps.renderer.stripForEmbedding(raw, frontmatter).trim();
     } catch {
       return defaultStripForEmbedding(raw);
     }

@@ -447,7 +447,8 @@ export class WorkbenchView extends ItemView {
     if (!this.port.getTaskAvailability("define").available) return;
 
     this.defineAbort?.abort();
-    this.defineAbort = new AbortController();
+    const controller = new AbortController();
+    this.defineAbort = controller;
     this.defineBusy = true;
     this.defineStartedAt = Date.now();
     this.definePreview = null;
@@ -457,8 +458,8 @@ export class WorkbenchView extends ItemView {
     this.startDefineTimer();
     this.renderCreateSection();
 
-    const result = await this.port.defineConcept(query, this.defineAbort.signal);
-    if (this.defineAbort?.signal.aborted) return;
+    const result = await this.port.defineConcept(query, controller.signal);
+    if (controller.signal.aborted || this.defineAbort !== controller) return;
 
     this.stopDefineTimer();
     this.defineBusy = false;

@@ -202,20 +202,30 @@ function withoutResponseBody(details: unknown): Record<string, unknown> {
   return out;
 }
 
-/** 当调用方传入包含 `<system_instructions>` 的整段提示词时，自动拆分为 system + user 以启用协议级系统提示词与缓存。 */
+/**
+ * 当调用方传入包含 `<system_instructions>` 的整段提示词时，自动提取为 system 消息，
+ * 并剥离后续多轮 user 消息中重复出现的 `<system_instructions>`，确保系统提示词与缓存前缀干净一致。
+ */
 function normalizePromptMessages(messages: ChatRequest["messages"]): ChatRequest["messages"] {
-  if (messages.length === 0 || messages.some((m) => m.role === "system")) return messages;
-  const first = messages[0];
-  if (first.role !== "user") return messages;
-  const match = first.content.match(/<system_instructions>([\s\S]*?)<\/system_instructions>/);
-  if (!match || !match[1].trim()) return messages;
-  const systemContent = match[1].trim();
-  const restUser = first.content.replace(/<system_instructions>[\s\S]*?<\/system_instructions>/, "").trim();
-  return [
-    { role: "system", content: systemContent },
-    ...(restUser ? [{ role: "user" as const, content: restUser }] : []),
-    ...messages.slice(1),
-  ];
+  if (messages.length === 0) return messages;
+  let extractedSystem: string | null = null;
+  const hasExplicitSystem = messages.some((m) => m.role === "system");
+  const normalized: ChatRequest["messages"] = [];
+  for (const msg of messages) {
+    if (msg.role === "user" && msg.content.includes("<system_instructions>")) {
+      const match = msg.content.match(/<system_instructions>([\s\S]*?)<\/system_instructions>/);
+      if (match) {
+        if (!hasExplicitSystem && extractedSystem === null && match[1].trim()) {
+          extractedSystem = match[1].trim();
+        }
+        const stripped = msg.content.replace(/<system_instructions>[\s\S]*?<\/system_instructions>/, "").trim();
+        if (stripped) normalized.push({ role: "user", content: stripped });
+        continue;
+      }
+    }
+    normalized.push(msg);
+  }
+  return extractedSystem ? [{ role: "system", content: extractedSystem }, ...normalized] : normalized;
 }
 
 export class LlmClient implements ILlmClient {

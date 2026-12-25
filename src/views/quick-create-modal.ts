@@ -37,6 +37,7 @@ export class QuickCreateModal extends SuggestModal<QuickCreateOption> {
     private readonly port: WorkbenchPort,
   ) {
     super(app);
+    this.emptyStateText = "输入概念名称或描述，按 Enter 开始识别";
     this.setPlaceholder("输入概念名称或描述，回车识别…");
     this.setInstructions([
       { command: "↵", purpose: "识别概念或创建选中类型" },
@@ -172,18 +173,19 @@ export class QuickCreateModal extends SuggestModal<QuickCreateOption> {
     }
 
     this.cancelDefine();
+    const controller = new AbortController();
     this.busy = true;
     this.definingQuery = query;
     this.preview = null;
     this.statusMessage = "";
     this.startedAt = Date.now();
-    this.abortController = new AbortController();
+    this.abortController = controller;
     this.startTimer();
     this.updateStatus();
     this.renderOptions(query);
 
-    const result = await this.port.defineConcept(query, this.abortController.signal);
-    if (this.abortController?.signal.aborted) return;
+    const result = await this.port.defineConcept(query, controller.signal);
+    if (controller.signal.aborted || this.abortController !== controller) return;
 
     this.stopTimer();
     this.busy = false;
@@ -250,6 +252,12 @@ export class QuickCreateModal extends SuggestModal<QuickCreateOption> {
   }
 
   private renderOptions(query: string): void {
+    // 真实 Obsidian 宿主上优先触发原生 SuggestModal 的 chooser 刷新，确保 ↑↓ 与 Enter 键选择候选生效。
+    const hostUpdate = (this as unknown as { updateSuggestions?: () => void }).updateSuggestions;
+    if (typeof hostUpdate === "function") {
+      hostUpdate.call(this);
+      return;
+    }
     const options = this.getSuggestions(query);
     this.resultContainerEl.empty();
     for (const option of options) {

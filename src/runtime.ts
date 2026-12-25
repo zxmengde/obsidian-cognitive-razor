@@ -6,7 +6,7 @@
 
 import { readdir } from "node:fs/promises";
 import path from "node:path";
-import { MarkdownView, Notice, TFile, normalizePath, type App, type EventRef, type Plugin } from "obsidian";
+import { MarkdownView, Notice, TFile, normalizePath, parseYaml, type App, type EventRef, type Plugin } from "obsidian";
 import {
   PromptService,
   applyPatchesAtomically,
@@ -29,7 +29,7 @@ import {
   validateTagOutput,
   validateWriteStageOutput,
 } from "./content";
-import { LlmClient } from "./llm";
+import { LlmClient, buildProviderApiUrl } from "./llm";
 import { FIELD_HEADINGS, getWriteStages } from "./shared/stages";
 import type {
   CRFrontmatter,
@@ -53,7 +53,7 @@ import type {
   VerifyIssue,
   WriteTaskStageId,
 } from "./shared/types";
-import { err, formatConceptName, ok, parseConceptName } from "./shared/utils";
+import { err, formatConceptName, ok, parseConceptName, sha256Hex } from "./shared/utils";
 import {
   DuplicateStore,
   Logger,
@@ -86,6 +86,7 @@ import {
   TaskQueue,
   VerifyCardsWorkflow,
   analyzeMergeReview,
+  mergeWorkflowId,
   type PatchPort,
   type PromptBuilderPort,
   type RendererPort,
@@ -100,17 +101,51 @@ function resolvePluginAbsDir(app: App, manifestDir: string): string {
   return path.isAbsolute(manifestDir) ? manifestDir : path.join(vaultBase, manifestDir);
 }
 
+const DEFAULT_EMBEDDING_ENDPOINT = "https://api.openai.com/v1";
+const DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small";
+const AUTH_QUERY_NAMES = new Set([
+  "key", "api_key", "api-key", "apikey", "access_token", "access-token",
+  "token", "authorization", "password", "client_secret", "client-secret",
+]);
+
+/** 与 v1 vector-config.ts 逐字节一致的非密钥嵌入配置指纹，确保 v1 迁移向量零重算、不被误清。 */
 function buildEmbeddingProfile(settings: PluginSettings): { profile: string; model: string; dimensions?: number } {
   const indexCfg = settings.taskModels.index;
   const providerId = indexCfg.providerId.trim() || settings.defaultProviderId.trim();
   const provider = providerId ? settings.providers[providerId] : undefined;
-  const model = indexCfg.model.trim() || provider?.defaultEmbedModel?.trim() || "";
+  const model = indexCfg.model.trim() || provider?.defaultEmbedModel?.trim() || DEFAULT_EMBEDDING_MODEL;
   const dimensions = indexCfg.parameters?.embeddingDimension === null
     ? undefined
     : (indexCfg.parameters?.embeddingDimension ?? provider?.parameters?.embeddingDimension);
-  const baseUrl = (provider?.baseUrl ?? "").trim().replace(/\/+$/, "");
-  const format = provider?.embeddingApiFormat ?? "disabled";
-  const profile = `${providerId}|${format}|${baseUrl}|${model}|${dimensions ?? ""}`;
+  let endpoint = "invalid-endpoint";
+  let routeQueryHash: string | undefined;
+  try {
+    const rawUrl = (provider?.baseUrl || DEFAULT_EMBEDDING_ENDPOINT).trim();
+    const url = new URL(buildProviderApiUrl(rawUrl, "openai-embeddings", "embeddings"));
+    const routeQuery = new URLSearchParams(url.search);
+    for (const name of [...routeQuery.keys()]) {
+      if (AUTH_QUERY_NAMES.has(name.toLowerCase())) routeQuery.delete(name);
+    }
+    routeQuery.sort();
+    if (routeQuery.size > 0) {
+      routeQueryHash = sha256Hex(routeQuery.toString());
+    }
+    url.username = "";
+    url.password = "";
+    url.search = "";
+    url.hash = "";
+    url.pathname = url.pathname.replace(/\/embeddings$/, "");
+    endpoint = url.toString().replace(/\/+$/, "");
+  } catch {
+    endpoint = "invalid-endpoint";
+  }
+  const profile = JSON.stringify({
+    providerId,
+    endpoint,
+    apiFormat: provider?.embeddingApiFormat ?? "disabled",
+    model,
+    ...(routeQueryHash ? { routeQueryHash } : {}),
+  });
   return { profile, model, dimensions };
 }
 
@@ -284,19 +319,31 @@ export class PluginRuntime {
     await this.loadMergeDraftCache();
     await this.queue.initialize();
 
+    let lastEmbedKey = JSON.stringify(buildEmbeddingProfile(this.settingsStore.getSettings()));
     this.unsubs.push(
       this.settingsStore.subscribe((next) => {
         this.logger.setLevel(next.logLevel);
         const info = buildEmbeddingProfile(next);
-        void this.vectorStore.reconfigure(info.profile, info.model, info.dimensions);
+        const nextKey = JSON.stringify(info);
+        if (nextKey !== lastEmbedKey) {
+          lastEmbedKey = nextKey;
+          void this.vectorStore.reconfigure(info.profile, info.model, info.dimensions);
+        }
       }),
       this.notesStore.subscribeChange(() => {
         this.duplicateStore.refreshHierarchy();
       }),
       this.queue.subscribe((snap) => {
+        const pendingPairs = this.duplicateStore.getPendingPairs();
         for (const task of snap.tasks) {
-          if (task.stageId === "merge" && task.state === "completed") {
-            void this.refreshMergeDraftForPair(task.nodeId);
+          if (task.stageId !== "merge" || task.state !== "completed") continue;
+          const payloadPairId = typeof task.payload?.pairId === "string" ? task.payload.pairId : undefined;
+          const matchedPair = payloadPairId
+            ? pendingPairs.find((p) => p.id === payloadPairId)
+            : pendingPairs.find((p) => mergeWorkflowId(p.id) === task.workflowId);
+          const pairId = payloadPairId ?? matchedPair?.id;
+          if (pairId && !this.mergeDraftCache.has(pairId)) {
+            void this.refreshMergeDraftForPair(pairId);
           }
         }
       }),
@@ -510,9 +557,33 @@ export class PluginRuntime {
       mergeStageBody: (existingBody, type, stageId, renderedSection) => {
         return mergeBodySections(existingBody, type, stageId, renderedSection);
       },
-      stripForEmbedding: (rawContent) => {
-        const body = rawContent.replace(FRONTMATTER_REGEX, "");
-        return buildSemanticIndexText({ name: "", type: "domain" }, body);
+      stripForEmbedding: (rawContent, frontmatter) => {
+        const fmMatch = FRONTMATTER_REGEX.exec(rawContent);
+        const body = fmMatch ? rawContent.slice(fmMatch[0].length) : rawContent;
+        if (frontmatter) {
+          return buildSemanticIndexText(frontmatter, body);
+        }
+        let parsedFm: Record<string, unknown> = {};
+        if (fmMatch) {
+          try {
+            const yamlBody = fmMatch[0].replace(/^---\r?\n/, "").replace(/\r?\n[ \t]*---[ \t]*(?:\r?\n)?$/, "");
+            const parsed = parseYaml(yamlBody) as unknown;
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              parsedFm = parsed as Record<string, unknown>;
+            }
+          } catch {
+            // 解析失败时按纯正文构造
+          }
+        }
+        return buildSemanticIndexText(
+          {
+            name: typeof parsedFm.name === "string" ? parsedFm.name : "",
+            type: (typeof parsedFm.type === "string" ? parsedFm.type : "domain") as CRType,
+            aliases: Array.isArray(parsedFm.aliases) ? parsedFm.aliases.filter((x): x is string => typeof x === "string") : [],
+            tags: Array.isArray(parsedFm.tags) ? parsedFm.tags.filter((x): x is string => typeof x === "string") : [],
+          },
+          body,
+        );
       },
     };
   }
@@ -736,7 +807,7 @@ export class PluginRuntime {
         await leaf.openFile(file);
         const view = leaf.view;
         if (view instanceof MarkdownView && view.editor) {
-          const line = Math.max(0, (issue.targetLine ?? issue.line) - 1);
+          const line = Math.max(0, issue.targetLine ?? issue.line);
           view.editor.setCursor({ line, ch: 0 });
           view.editor.scrollIntoView({ from: { line, ch: 0 }, to: { line, ch: 0 } }, true);
         }
@@ -805,9 +876,10 @@ export class PluginRuntime {
         return pairs.map((pair) => {
           const fileA = this.notesStore.getFileByCruid(pair.nodeIdA);
           const fileB = this.notesStore.getFileByCruid(pair.nodeIdB);
+          const wfId = mergeWorkflowId(pair.id);
           const mergeTask = [...tasks]
             .reverse()
-            .find((t) => t.stageId === "merge" && t.nodeId === pair.id);
+            .find((t) => t.stageId === "merge" && (t.workflowId === wfId || t.payload?.pairId === pair.id));
           let draftStatus: "generating" | "ready" | undefined;
           let draftTaskId: string | undefined;
           if (mergeTask && (mergeTask.state === "running" || mergeTask.state === "pending")) {
@@ -836,15 +908,17 @@ export class PluginRuntime {
         return this.mergeEngine.previewImpact(pairId, target);
       },
       startMergeDraft: async (pairId, canonicalNodeId) => {
+        this.mergeDraftCache.delete(pairId);
         const res = await this.mergeEngine.startMergeDraft(pairId, canonicalNodeId);
         if (!res.ok) return res;
         return ok({ taskId: res.value.taskId });
       },
       getMergeDraft: (pairId): MergeDraftStatus => {
         const tasks = this.queue.getSnapshot().tasks;
+        const wfId = mergeWorkflowId(pairId);
         const mergeTask = [...tasks]
           .reverse()
-          .find((t) => t.stageId === "merge" && t.nodeId === pairId);
+          .find((t) => t.stageId === "merge" && (t.workflowId === wfId || t.payload?.pairId === pairId));
         if (mergeTask && (mergeTask.state === "running" || mergeTask.state === "pending")) {
           return { state: "generating", taskId: mergeTask.id, startedAt: mergeTask.startedAt ?? mergeTask.createdAt };
         }
@@ -902,10 +976,7 @@ export async function runBackupAndReset(
   const absDir = resolvePluginAbsDir(app, manifestDir);
   const res = await backupAndResetData(app.vault, absDir, settingsStore.getSettings());
   if (!res.ok) return res;
-  const resetSettings = await settingsStore.loadSettings();
-  if (!resetSettings.ok) {
-    // 若磁盘已清零则恢复内存默认
-  }
+  await settingsStore.resetToDefaults();
   return ok({ backupPath: res.value.backupDir });
 }
 

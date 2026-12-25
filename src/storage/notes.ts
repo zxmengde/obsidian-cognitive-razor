@@ -75,12 +75,13 @@ function validateCRFrontmatter(value: unknown): CRFrontmatter | null {
   if (!cruid || !name || !created || !updated) return null;
   if (!CR_TYPE_SET.has(rawType) || !NOTE_STATE_SET.has(rawStatus)) return null;
 
-  const aliases = value.aliases === undefined ? [] : readStringArray(value.aliases);
-  const tags = value.tags === undefined ? [] : readStringArray(value.tags);
-  const parents = value.parents === undefined ? [] : readStringArray(value.parents);
+  // Obsidian parseYaml 会将空的 YAML 列表键（如 `aliases:`）解析为 null，按空数组处理。
+  const aliases = value.aliases === undefined || value.aliases === null ? [] : readStringArray(value.aliases);
+  const tags = value.tags === undefined || value.tags === null ? [] : readStringArray(value.tags);
+  const parents = value.parents === undefined || value.parents === null ? [] : readStringArray(value.parents);
   if (!aliases || !tags || !parents) return null;
 
-  const sourceUids = value.sourceUids === undefined ? undefined : readStringArray(value.sourceUids);
+  const sourceUids = value.sourceUids === undefined || value.sourceUids === null ? undefined : readStringArray(value.sourceUids);
   if (sourceUids === null) return null;
 
   return {

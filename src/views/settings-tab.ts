@@ -618,8 +618,23 @@ export class CRSettingsTab extends PluginSettingTab {
           .addButton((btn) =>
             btn.setButtonText("编辑").onClick(() => {
               new ProviderEditorModal(this.app, this.port, id, provider, async (nextId, nextCfg) => {
-                const nextProviders = { ...this.port.getSettings().providers, [nextId]: nextCfg };
-                await this.patchAndRefresh({ providers: nextProviders }, true);
+                const current = this.port.getSettings();
+                const nextProviders = { ...current.providers };
+                if (nextId !== id) delete nextProviders[id];
+                nextProviders[nextId] = nextCfg;
+                const nextDefault = current.defaultProviderId === id ? nextId : current.defaultProviderId;
+                const nextTaskModels = { ...current.taskModels };
+                if (nextId !== id) {
+                  for (const taskType of TASK_TYPES) {
+                    if (nextTaskModels[taskType].providerId === id) {
+                      nextTaskModels[taskType] = { ...nextTaskModels[taskType], providerId: nextId };
+                    }
+                  }
+                }
+                await this.patchAndRefresh(
+                  { providers: nextProviders, defaultProviderId: nextDefault, taskModels: nextTaskModels },
+                  true,
+                );
               }).open();
             }),
           )
@@ -628,14 +643,18 @@ export class CRSettingsTab extends PluginSettingTab {
               .setWarning()
               .setButtonText("删除")
               .onClick(() => {
-                const nextProviders = { ...this.port.getSettings().providers };
+                const current = this.port.getSettings();
+                const nextProviders = { ...current.providers };
                 delete nextProviders[id];
-                const nextDefault =
-                  this.port.getSettings().defaultProviderId === id
-                    ? ""
-                    : this.port.getSettings().defaultProviderId;
+                const nextDefault = current.defaultProviderId === id ? "" : current.defaultProviderId;
+                const nextTaskModels = { ...current.taskModels };
+                for (const taskType of TASK_TYPES) {
+                  if (nextTaskModels[taskType].providerId === id) {
+                    nextTaskModels[taskType] = { ...nextTaskModels[taskType], providerId: "" };
+                  }
+                }
                 void this.patchAndRefresh(
-                  { providers: nextProviders, defaultProviderId: nextDefault },
+                  { providers: nextProviders, defaultProviderId: nextDefault, taskModels: nextTaskModels },
                   true,
                 );
               }),

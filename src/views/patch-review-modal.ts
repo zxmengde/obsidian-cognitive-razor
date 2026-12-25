@@ -150,7 +150,7 @@ export class PatchReviewModal extends Modal {
     } else if (typeof item.patch.issueIndex === "number") {
       head.createSpan({
         cls: "cr-badge",
-        text: `问题 #${item.patch.issueIndex + 1}`,
+        text: `问题 #${item.patch.issueIndex}`,
       });
     }
 

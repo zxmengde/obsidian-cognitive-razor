@@ -58,6 +58,7 @@ export {
   MERGE_OPERATIONS_RELATIVE_PATH,
   MERGE_OPERATIONS_VERSION,
   analyzeMergeReview,
+  mergeWorkflowId,
 } from "./merge";
 export type {
   DuplicateMergeDeps,
