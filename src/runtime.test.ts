@@ -82,7 +82,7 @@ afterEach(async () => {
 });
 
 describe("PluginRuntime v1 compatibility & startup", () => {
-  it("loads v1 data.json, migrates v1 JSON vectors to vectors.bin, loads v1 duplicates & queue safely, and scans redlinks", async () => {
+  it("loads v1 data.json, migrates v1 JSON vectors to vectors.bin, and loads v1 duplicates & queue safely", async () => {
     const tempRoot = await makeTempDir();
     const pluginDir = path.join(tempRoot, "plugin");
     const dataDir = path.join(pluginDir, "data");
@@ -289,12 +289,7 @@ describe("PluginRuntime v1 compatibility & startup", () => {
       expect(snap.tasks[0].state).toBe("interrupted");
       expect(snap.tasks[0].error?.kind).toBe("uncertain");
 
-      // 4. 验证红链扫描与公开设置脱敏
-      const redlinks = wb.getRedlinks();
-      expect(redlinks).toHaveLength(1);
-      expect(redlinks[0].displayName).toBe("力学 (Mechanics)");
-      expect(redlinks[0].inferredType).toBe("domain");
-
+      // 4. 验证公开设置脱敏
       const sp = runtime.createSettingsPort();
       const pub = sp.exportPublicSettings() as { providers: Record<string, { apiKey: string }> };
       expect(pub.providers["embed-qwen3"].apiKey).toBe("");

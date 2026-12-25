@@ -250,7 +250,7 @@ export class DuplicateStore implements IDuplicateStore {
 
   constructor(pluginDir: string, options: DuplicateStoreOptions = {}) {
     this.storePath = path.join(pluginDir, "data", "duplicate-pairs.json");
-    this.getThreshold = options.getThreshold ?? (() => 0.85);
+    this.getThreshold = options.getThreshold ?? (() => 0.72);
     this.getAncestorIds = options.getAncestorIds ?? (() => new Set());
     this.createHierarchySnapshot = options.createHierarchySnapshot;
     this.logger = options.logger;

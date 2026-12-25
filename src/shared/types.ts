@@ -87,7 +87,7 @@ export interface DefinePreview {
   coreDefinition: string;
 }
 
-export type ConfirmedConceptSource = "define" | "hierarchical-expand" | "abstract-expand" | "redlink";
+export type ConfirmedConceptSource = "define" | "hierarchical-expand" | "abstract-expand";
 
 export interface ConfirmedConcept {
   type: CRType;
@@ -243,7 +243,7 @@ export function createDefaultSettings(): PluginSettings {
     directoryScheme: { ...DEFAULT_DIRECTORY_SCHEME },
     enableSemanticIndexing: true,
     enableDuplicateDetection: true,
-    similarityThreshold: 0.85,
+    similarityThreshold: 0.72,
     concurrency: 1,
     taskTimeoutMs: 600_000,
     logLevel: "info",
@@ -619,18 +619,6 @@ export interface PatchPreviewItem {
   startOffset?: number;
   endOffset?: number;
   selected: boolean;
-}
-
-export interface RedlinkCandidate {
-  id: string;
-  targetPath: string;
-  displayName: string;
-  inferredType: CRType;
-  typeLocked: boolean;
-  referenceCount: number;
-  sources: string[];
-  /** 同类型下因同英文名异译名合并进来的其他断链目标路径，便于创建/重连时一并修链。 */
-  variantTargets?: string[];
 }
 
 export interface ExpandCandidate {

@@ -10,7 +10,6 @@ import {
   type PatchPreviewItem,
   type PluginSettings,
   type QueueSnapshot,
-  type RedlinkCandidate,
   type TaskRecord,
   type VerifyIssue,
 } from "../shared/types";
@@ -142,8 +141,6 @@ function createMockWorkbenchPort() {
   const queueListeners = new Set<(s: QueueSnapshot) => void>();
   let duplicates: DuplicatePairView[] = [];
   const dupListeners = new Set<() => void>();
-  let redlinks: RedlinkCandidate[] = [];
-  const redlinkListeners = new Set<() => void>();
   let recoveries: DuplicateMergeOperation[] = [];
   let draftStatus: MergeDraftStatus = { state: "idle" };
   let activeFile: TFile | null = null;
@@ -153,14 +150,6 @@ function createMockWorkbenchPort() {
   const port: WorkbenchPort = {
     defineConcept: vi.fn(async () => ok(makeDefinePreview())),
     confirmCreate: vi.fn(async (concept) => ok({ file: makeFile(`C-知识库/${concept.name.chinese}.md`), title: concept.name.chinese })),
-    getRedlinks: vi.fn(() => redlinks),
-    subscribeRedlinks: (cb) => {
-      redlinkListeners.add(cb);
-      return () => redlinkListeners.delete(cb);
-    },
-    batchCreateRedlinks: vi.fn(async (items: Array<{ id: string; type: string }>) =>
-      ok({ succeededIds: items.map((i) => i.id), relinked: 0, failed: [] }),
-    ),
     getActiveFile: () => activeFile,
     getNoteInfo: vi.fn(async (file): Promise<ActiveNoteInfo> => ({
       file,
@@ -286,10 +275,6 @@ function createMockWorkbenchPort() {
     setDuplicates: (next: DuplicatePairView[]) => {
       duplicates = next;
       dupListeners.forEach((cb) => cb());
-    },
-    setRedlinks: (next: RedlinkCandidate[]) => {
-      redlinks = next;
-      redlinkListeners.forEach((cb) => cb());
     },
     setRecoveries: (next: DuplicateMergeOperation[]) => {
       recoveries = next;
@@ -703,71 +688,6 @@ describe("WorkbenchView", () => {
     expect(capturedSignal?.aborted).toBe(true);
     const clearedInput = view.contentEl.querySelector<HTMLInputElement>('input[aria-label="输入概念"]')!;
     expect(clearedInput.value).toBe("");
-    await view.onClose();
-  });
-
-  it("handles redlinks visibility, locked types, and keeps failed items checked", async () => {
-    const mock = createMockWorkbenchPort();
-    mock.setRedlinks([]);
-    const view = new WorkbenchView(new WorkspaceLeaf(), mock.port);
-    await view.onOpen();
-    expect(view.contentEl.querySelector(".cr-redlinks")).toBeNull();
-
-    mock.setRedlinks([
-      {
-        id: "r1",
-        targetPath: "C-知识库/3-理论/耗散结构.md",
-        displayName: "耗散结构",
-        inferredType: "theory",
-        typeLocked: true,
-        referenceCount: 5,
-        sources: ["熵增原理"],
-      },
-      {
-        id: "r2",
-        targetPath: "反馈环",
-        displayName: "反馈环",
-        inferredType: "mechanism",
-        typeLocked: false,
-        referenceCount: 2,
-        sources: ["控制论"],
-      },
-    ]);
-
-    const toggle = view.contentEl.querySelector<HTMLButtonElement>(".cr-redlinks__toggle")!;
-    expect(toggle.textContent).toContain("待建红链（2）");
-    toggle.click();
-
-    const lockedSelect = view.contentEl.querySelector<HTMLSelectElement>(
-      '[data-redlink-id="r1"] select',
-    )!;
-    const unlockedSelect = view.contentEl.querySelector<HTMLSelectElement>(
-      '[data-redlink-id="r2"] select',
-    )!;
-    expect(lockedSelect.disabled).toBe(true);
-    expect(unlockedSelect.disabled).toBe(false);
-
-    vi.mocked(mock.port.batchCreateRedlinks).mockResolvedValueOnce(
-      ok({ succeededIds: ["r1"], relinked: 0, failed: [{ id: "r2", message: "路径冲突" }] }),
-    );
-
-    const selectAllBtn = Array.from(view.contentEl.querySelectorAll("button")).find(
-      (b) => b.textContent === "全选",
-    )!;
-    selectAllBtn.click();
-
-    const createBtn = Array.from(view.contentEl.querySelectorAll("button")).find((b) =>
-      b.textContent?.startsWith("批量创建（2）"),
-    )!;
-    createBtn.click();
-    await Promise.resolve();
-    await Promise.resolve();
-
-    const cb1 = view.contentEl.querySelector<HTMLInputElement>('[data-redlink-checkbox="r1"]')!;
-    const cb2 = view.contentEl.querySelector<HTMLInputElement>('[data-redlink-checkbox="r2"]')!;
-    expect(cb1.checked).toBe(false);
-    expect(cb2.checked).toBe(true);
-    expect(view.contentEl.textContent).toContain("路径冲突");
     await view.onClose();
   });
 

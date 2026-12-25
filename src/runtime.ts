@@ -20,7 +20,6 @@ import {
   parseVerifyIssues,
   previewPatchedContent,
   renderStructuredFields,
-  scanRedlinks,
   setIssueCheckedInText,
   toggleIssueChecked,
   validateDefineOutput,
@@ -46,14 +45,13 @@ import type {
   ProviderConfig,
   ProviderProbeResult,
   QueueSnapshot,
-  RedlinkCandidate,
   Result,
   TaskType,
   VectorMaintenanceReport,
   VerifyIssue,
   WriteTaskStageId,
 } from "./shared/types";
-import { err, formatConceptName, ok, parseConceptName, sha256Hex } from "./shared/utils";
+import { err, formatConceptName, ok, sha256Hex } from "./shared/utils";
 import {
   DuplicateStore,
   Logger,
@@ -72,7 +70,6 @@ import type {
   MergeDraftStatus,
   MergeReviewResult,
   PatchApplyResult,
-  RedlinkBatchResult,
   SettingsPort,
   TaskAvailability,
   VectorActionResult,
@@ -748,91 +745,6 @@ export class PluginRuntime {
         const res = await this.createExpand.confirmCreate(concept);
         if (!res.ok) return res;
         return ok({ file: res.value.file, title: formatConceptName(concept.name) });
-      },
-
-      getRedlinks: (): RedlinkCandidate[] => {
-        return scanRedlinks(this.app, this.settingsStore.getSettings().directoryScheme).items;
-      },
-      subscribeRedlinks: (listener) => {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const schedule = (): void => {
-          if (timer !== undefined) clearTimeout(timer);
-          timer = setTimeout(() => {
-            timer = undefined;
-            listener();
-          }, 500);
-        };
-        const ref = this.app.metadataCache.on("resolved", schedule);
-        return () => {
-          if (timer !== undefined) clearTimeout(timer);
-          this.app.metadataCache.offref(ref);
-        };
-      },
-      batchCreateRedlinks: async (items): Promise<Result<RedlinkBatchResult>> => {
-        const all = scanRedlinks(this.app, this.settingsStore.getSettings().directoryScheme).items;
-        const byId = new Map(all.map((c) => [c.id, c]));
-        const succeededIds: string[] = [];
-        const failed: Array<{ id: string; message: string }> = [];
-        let relinked = 0;
-
-        for (const item of items) {
-          const candidate = byId.get(item.id);
-          if (!candidate) {
-            failed.push({ id: item.id, message: "红链已不存在" });
-            continue;
-          }
-          const parsedName = parseConceptName(candidate.displayName);
-          const allBrokenTargets = [candidate.targetPath, ...(candidate.variantTargets ?? [])];
-          // 只是写法或译名不同的红链不新建笔记，把引用处的链接改到已有笔记。
-          const existing = this.createExpand.findSameNameNote(item.type, parsedName, true);
-          if (existing) {
-            let changed = 0;
-            for (const sourcePath of candidate.sources) {
-              const source = this.app.vault.getAbstractFileByPath(sourcePath);
-              if (!(source instanceof TFile)) continue;
-              for (const brokenTarget of allBrokenTargets) {
-                changed += await this.createExpand.repointBrokenLinks(source, brokenTarget, {
-                  path: existing.file.path,
-                  name: existing.name,
-                });
-              }
-            }
-            if (changed > 0) {
-              succeededIds.push(item.id);
-              relinked += 1;
-              continue;
-            }
-          }
-          const concept: ConfirmedConcept = {
-            type: item.type,
-            name: parsedName,
-            coreDefinition: "",
-            source: "redlink",
-            parents: [],
-            targetPath: candidate.targetPath,
-          };
-          const res = await this.createExpand.confirmCreate(concept);
-          if (res.ok) {
-            // 新建成功后，把合并进来的异译名变体链接也一并改指向新笔记。
-            if (candidate.variantTargets?.length) {
-              const targetInfo = { path: res.value.file.path, name: formatConceptName(parsedName) };
-              for (const sourcePath of candidate.sources) {
-                const source = this.app.vault.getAbstractFileByPath(sourcePath);
-                if (!(source instanceof TFile)) continue;
-                for (const variantTarget of candidate.variantTargets) {
-                  await this.createExpand.repointBrokenLinks(source, variantTarget, targetInfo);
-                }
-              }
-            }
-            succeededIds.push(item.id);
-          } else {
-            failed.push({ id: item.id, message: res.error.message });
-            if (res.error.code === "E102_CONFIG_ERROR" || res.error.code === "E310_INVALID_STATE") {
-              break;
-            }
-          }
-        }
-        return ok({ succeededIds, relinked, failed });
       },
 
       getActiveFile: () => this.app.workspace.getActiveFile(),

@@ -15,7 +15,6 @@
 | 笔记 | NoteRepository、CruidCache、ContentRenderer | frontmatter、正文、语义链接与节点身份 |
 | 索引与重复 | VectorIndex、SemanticIndexRebuilder、DuplicateManager、DuplicateMergeService | 嵌入、候选、合并预览与提交 |
 | 局部修改 | VerifyFixService、verify-fix-patch | 补丁生成、定位、快照校验与写回 |
-| 红链 | redlink-scanner | 未建节点的识别、排序与批量创建 |
 | 卡片 | CardGenerationService、CardsTaskExecutor | 正文快照、完整结果追加与终态保存 |
 | 界面 | WorkbenchApplication、Svelte 组件 | 发出操作、投影状态与用户确认 |
 
@@ -28,8 +27,6 @@ Define 请求不经过 TaskQueue。确认后按类型目录和标准名称生成
 模型结果先校验业务字段，再保存待提交结果；已保存结果可在重载后本地提交。正文快照和提交标识防止恢复时覆盖外部编辑或重复应用阶段。结构链接使用确认时的目录方案，目标路径与名称规范化使用同一规则。
 
 核心阶段首次请求由 `vault-context-builder.ts` 附加 `<vault_context>`：最多两个父节点的「定义」与「边界」（议题为「边界条件」，理论为「局限性」），每个约 550 字符，两节共用篇幅；以及最多 60 个同类型节点名，来自 `CruidCache` 的内存映射。除父节点外不读文件。
-
-`redlink-scanner.ts` 读取 `metadataCache.unresolvedLinks`，不读笔记。带目录的链接按 `directoryScheme` 中最深的匹配目录确定类型，省略上层目录的写法补全为完整路径；多个类型共用目录或只有裸名称时按名称后缀推断，类型可在界面更改。同一目标的不同写法合并计数，裸名称并入同名的带目录红链。`RedlinksPanel` 在元数据缓存的 `resolved` 事件后 500 ms 重扫；批量创建逐条调用 `CreateOrchestrator.confirmCreate`，以链接写明的路径作为目标，遇到服务未配置、模板缺失或插件停止时不再尝试其余条目。
 
 核查由 VerifyOrchestrator 捕获现有笔记并创建工作流；卡片由 CardGenerationService 独立入队。内容提交约束见[核查](REQUIREMENTS.md#核查)与[记忆卡片](REQUIREMENTS.md#记忆卡片)。
 
@@ -47,9 +44,9 @@ Define 使用独立的 `AbortController`，等待期间按秒显示已用时间�
 
 无障碍：宿主为声明式控件渲染的下拉框、滑块与开关没有可读名称，图标按钮没有按钮角色；`ControlLabeler`（`control-labels.ts`）在设置页打开期间监听内容区，把行名补成 `aria-label`，开关标为 `switch` 并同步 `aria-checked`，可聚焦图标标为 `button`，只补缺失项。它在宿主首次读取控件值时启动（不覆写 `display()`，宿主把它当旧式设置页的回退），关闭设置页时停止；服务编辑框打开期间同样运行。连接测试、任务探针等进行中的按钮用 `aria-disabled` 而非 `disabled`，按钮不失焦，重复点击由进行中判断忽略。用作文字的状态色与强调色用 `--cr-text-warning`、`--cr-text-error`、`--cr-text-accent`，向正文色混合后在深浅主题下都不低于 4.5:1；边框与背景仍用原状态色。
 
-工作台依次为新建概念（含待建红链）、当前笔记、任务、相似笔记。当前笔记区显示节点名称、类型与状态，拓展、修订、核查、卡片和核查问题都在这一区；拓展与修订共用一处展开区，同时只开一个。当前文件不是知识节点时只显示一行说明。修订、核查与卡片按对应任务的模型配置判断可用性，与识别概念同一规则。
+工作台依次为新建概念、当前笔记、任务、相似笔记。当前笔记区显示节点名称、类型与状态，拓展、修订、核查、卡片和核查问题都在这一区；拓展与修订共用一处展开区，同时只开一个。当前文件不是知识节点时只显示一行说明。修订、核查与卡片按对应任务的模型配置判断可用性，与识别概念同一规则。
 
-键盘：`InlinePanel` 在焦点位于面板或工作台空白处时响应 Escape，收起后焦点回到开关按钮；弹窗打开时 Escape 只关闭弹窗。局部修订输入框、红链列表与局部修改弹窗用 Ctrl/Cmd + Enter 执行主操作，输入法组字期间不触发。
+键盘：`InlinePanel` 在焦点位于面板或工作台空白处时响应 Escape，收起后焦点回到开关按钮；弹窗打开时 Escape 只关闭弹窗。局部修订输入框与局部修改弹窗用 Ctrl/Cmd + Enter 执行主操作，输入法组字期间不触发。
 
 弹窗：工作台的确认、审阅与合并弹窗都由 `ModalShell` 挂到所在窗口的 `document.body`，不受侧栏宽度和滚动影响；独立窗口使用自己的文档。任务失败时，行内写原因，展开“详情”只补充上游状态、用时与下一步。
 
@@ -65,7 +62,7 @@ Define 使用独立的 `AbortController`，等待期间按秒显示已用时间�
 
 ## 同名判断与上级
 
-`conceptNameKey` 去掉大小写、空白、横线、括号、引号和分隔标点后比较名称，`CreateExpandWorkflow.findSameNameNote` 据此在同类型笔记中查找。中文名一致时，人工确认入口（新建、拓展）直接命中，自动改写入口（撰写结构章节、批量处理红链）还要求英文名不冲突或命中对方别名；中文译名不同但规范英文名（长度不少于 4 个字符，避开短缩写误撞）精确一致或命中对方别名时，两类入口均判定为同一概念。`scanRedlinksFromMap` 同样按同类型规范英文名归并异译名红链，并在创建或重连时同步修复各变体断链。
+`conceptNameKey` 去掉大小写、空白、横线、括号、引号和分隔标点后比较名称，`CreateExpandWorkflow.findSameNameNote` 据此在同类型笔记中查找。中文名一致时，人工确认入口（新建、拓展）直接命中，自动改写入口（撰写结构章节）还要求英文名不冲突或命中对方别名；中文译名不同但规范英文名（长度不少于 4 个字符，避开短缩写误撞）精确一致或命中对方别名时，两类入口均判定为同一概念。
 
 `dropAncestorParents` 沿 `parents` 去掉属于其他上级祖先的上级，主要用于合并稿去冗余；层级成环时不删除。拓展遇到已有笔记时，仅在对方 `parents` 为空时提议补上当前笔记，不覆写或追加已有明确上级，同时兼容新旧结构章节标题（如 `子领域`/`下属领域`、`子议题`/`下属议题`）。
 

@@ -1,7 +1,7 @@
 /**
  * Cognitive Razor 原生工作台视图（ItemView）。
  * 专为 280–420px 右侧边栏设计的四段式简洁布局：
- * 1. 新建概念 + 待建红链（无红链时隐藏）
+ * 1. 新建概念
  * 2. 当前笔记（动作网格 + 互斥拓展/修订面板 + 核查问题）
  * 3. 任务队列（筛选、暂停/恢复、重试、可折叠错误详情）
  * 4. 相似笔记与恢复记录（为空时单行静默）
@@ -17,7 +17,6 @@ import {
   type ExpandCandidate,
   type NoteState,
   type QueueSnapshot,
-  type RedlinkCandidate,
   type TaskRecord,
   type VerifyIssue,
 } from "../shared/types";
@@ -108,13 +107,6 @@ export class WorkbenchView extends ItemView {
   private defineFeedbackError = false;
   private defineTimerEl: HTMLElement | null = null;
 
-  // ---- 待建红链状态 ----
-  private redlinksExpanded = false;
-  private redlinkChecked = new Set<string>();
-  private redlinkTypes = new Map<string, CRType>();
-  private redlinkErrors = new Map<string, string>();
-  private redlinkBusy = false;
-
   // ---- 当前笔记状态 ----
   private activeFile: TFile | null = null;
   private activeNoteInfo: ActiveNoteInfo | null = null;
@@ -196,13 +188,18 @@ export class WorkbenchView extends ItemView {
         this.renderDuplicatesSection();
       }),
     );
-    if (this.port.subscribeRedlinks) {
-      this.unsubs.push(this.port.subscribeRedlinks(() => this.renderCreateSection()));
-    }
     if (this.port.subscribeNotesChange) {
       this.unsubs.push(
         this.port.subscribeNotesChange(() => {
           if (this.activeFile) void this.loadActiveNote(this.activeFile);
+        }),
+      );
+    }
+    if (this.port.subscribeSettings) {
+      this.unsubs.push(
+        this.port.subscribeSettings(() => {
+          this.renderCreateSection();
+          this.renderNoteSection();
         }),
       );
     }
@@ -283,7 +280,7 @@ export class WorkbenchView extends ItemView {
   };
 
   // ==========================================================================
-  // Section 1: 新建概念 + 待建红链
+  // Section 1: 新建概念
   // ==========================================================================
 
   private renderCreateSection(): void {
@@ -374,8 +371,6 @@ export class WorkbenchView extends ItemView {
     if (this.definePreview) {
       this.renderDefinePicker(el, this.definePreview);
     }
-
-    this.renderRedlinks(el);
   }
 
   private renderDefinePicker(parent: HTMLElement, preview: DefinePreview): void {
@@ -536,169 +531,6 @@ export class WorkbenchView extends ItemView {
       window.clearInterval(this.defineTimer);
       this.defineTimer = null;
     }
-  }
-
-  private renderRedlinks(parent: HTMLElement): void {
-    const allRedlinks = this.port.getRedlinks();
-    if (allRedlinks.length === 0) return;
-
-    const sorted = [...allRedlinks].sort((a, b) => b.referenceCount - a.referenceCount);
-    const visible = sorted.slice(0, 50);
-
-    const wrap = parent.createDiv({ cls: "cr-redlinks" });
-    const toggleBtn = wrap.createEl("button", {
-      cls: "cr-redlinks__toggle",
-      attr: {
-        type: "button",
-        "aria-expanded": String(this.redlinksExpanded),
-      },
-    });
-    toggleBtn.createSpan({ text: `待建红链（${allRedlinks.length}）` });
-    toggleBtn.createSpan({ cls: "cr-redlinks__chevron", text: this.redlinksExpanded ? "▾" : "▸" });
-    toggleBtn.addEventListener("click", () => {
-      this.redlinksExpanded = !this.redlinksExpanded;
-      this.renderCreateSection();
-    });
-
-    if (!this.redlinksExpanded) return;
-
-    const panel = wrap.createDiv({ cls: "cr-redlinks__panel" });
-    panel.addEventListener("keydown", (evt) => {
-      if ((evt.ctrlKey || evt.metaKey) && evt.key === "Enter") {
-        evt.preventDefault();
-        void this.submitRedlinks(visible);
-      }
-    });
-
-    const toolbar = panel.createDiv({ cls: "cr-redlinks__toolbar" });
-    const selectAllBtn = toolbar.createEl("button", {
-      cls: "cr-btn-link",
-      text: "全选",
-      attr: { type: "button" },
-    });
-    selectAllBtn.addEventListener("click", () => {
-      for (const item of visible) this.redlinkChecked.add(item.id);
-      this.renderCreateSection();
-    });
-    const clearAllBtn = toolbar.createEl("button", {
-      cls: "cr-btn-link",
-      text: "取消全选",
-      attr: { type: "button" },
-    });
-    clearAllBtn.addEventListener("click", () => {
-      this.redlinkChecked.clear();
-      this.renderCreateSection();
-    });
-
-    const selectedCount = visible.filter((item) => this.redlinkChecked.has(item.id)).length;
-    const createAvail = this.port.getTaskAvailability("write");
-    const createBtn = toolbar.createEl("button", {
-      cls: "mod-cta cr-wb-mini-btn",
-      text: selectedCount > 0 ? `批量创建（${selectedCount}）` : "批量创建",
-      attr: { type: "button" },
-    });
-    createBtn.disabled = this.redlinkBusy || selectedCount === 0 || !createAvail.available;
-    if (!createAvail.available && createAvail.reason) {
-      createBtn.title = createAvail.reason;
-    }
-    createBtn.addEventListener("click", () => {
-      void this.submitRedlinks(visible);
-    });
-
-    const list = panel.createDiv({ cls: "cr-redlinks__list" });
-    for (const item of visible) {
-      this.renderRedlinkRow(list, item);
-    }
-
-    if (sorted.length > 50) {
-      panel.createDiv({
-        cls: "cr-muted-hint",
-        text: `另有 ${sorted.length - 50} 个引用较少的红链，处理上面的节点后会继续列出。`,
-      });
-    }
-  }
-
-  private renderRedlinkRow(list: HTMLElement, item: RedlinkCandidate): void {
-    const row = list.createDiv({ cls: "cr-redlink-row" });
-    row.dataset.redlinkId = item.id;
-
-    const main = row.createDiv({ cls: "cr-redlink-row__main" });
-    const label = main.createEl("label", { cls: "cr-redlink-row__check" });
-    const cb = label.createEl("input", {
-      attr: { type: "checkbox", "data-redlink-checkbox": item.id },
-    });
-    cb.checked = this.redlinkChecked.has(item.id);
-    cb.addEventListener("change", () => {
-      if (cb.checked) this.redlinkChecked.add(item.id);
-      else this.redlinkChecked.delete(item.id);
-      this.renderCreateSection();
-    });
-    label.createSpan({ cls: "cr-redlink-row__name", text: item.displayName });
-
-    const select = main.createEl("select", {
-      cls: "cr-redlink-row__type",
-      attr: { "aria-label": `${item.displayName} 的笔记类型` },
-    });
-    for (const t of CR_TYPES) {
-      const opt = select.createEl("option", { text: CR_TYPE_LABELS[t], attr: { value: t } });
-      opt.selected = (this.redlinkTypes.get(item.id) ?? item.inferredType) === t;
-    }
-    select.disabled = item.typeLocked;
-    select.addEventListener("change", () => {
-      this.redlinkTypes.set(item.id, select.value as CRType);
-    });
-
-    const sourcePreview = item.sources.slice(0, 2).join("、");
-    const more = item.sources.length > 2 ? ` 等 ${item.sources.length} 篇` : "";
-    row.createDiv({
-      cls: "cr-redlink-row__meta",
-      text: `${item.referenceCount} 次引用${sourcePreview ? ` · 来自 ${sourcePreview}${more}` : ""}`,
-    });
-
-    const errMsg = this.redlinkErrors.get(item.id);
-    if (errMsg) {
-      row.createDiv({ cls: "cr-redlink-row__error", text: errMsg });
-    }
-  }
-
-  private async submitRedlinks(visible: RedlinkCandidate[]): Promise<void> {
-    if (this.redlinkBusy) return;
-    const selected = visible.filter((item) => this.redlinkChecked.has(item.id));
-    if (selected.length === 0) return;
-
-    this.redlinkBusy = true;
-    this.renderCreateSection();
-
-    const payload = selected.map((item) => ({
-      id: item.id,
-      type: item.typeLocked ? item.inferredType : (this.redlinkTypes.get(item.id) ?? item.inferredType),
-    }));
-    const result = await this.port.batchCreateRedlinks(payload);
-    this.redlinkBusy = false;
-
-    if (!result.ok) {
-      new Notice(result.error.message);
-      this.renderCreateSection();
-      return;
-    }
-
-    for (const id of result.value.succeededIds) {
-      this.redlinkChecked.delete(id);
-      this.redlinkErrors.delete(id);
-    }
-    // 失败项保持勾选并记录错误原因。
-    for (const failed of result.value.failed) {
-      this.redlinkChecked.add(failed.id);
-      this.redlinkErrors.set(failed.id, failed.message);
-    }
-    const { relinked } = result.value;
-    const created = result.value.succeededIds.length - relinked;
-    const done = [
-      ...(created > 0 ? [`已启动 ${created} 个红链创建任务。`] : []),
-      ...(relinked > 0 ? [`${relinked} 个红链已有同名笔记，链接已改为指向它们。`] : []),
-    ];
-    if (done.length > 0) new Notice(done.join(""));
-    this.renderCreateSection();
   }
 
   // ==========================================================================
@@ -1134,7 +966,7 @@ export class WorkbenchView extends ItemView {
     if (runningCount > 0) summaryBits.push(`${runningCount} 运行中`);
     if (failedCount > 0) summaryBits.push(`${failedCount} 失败`);
     toggle.createSpan({ text: summaryBits.join(" · ") });
-    toggle.createSpan({ cls: "cr-redlinks__chevron", text: this.queueExpanded ? "▾" : "▸" });
+    toggle.createSpan({ cls: "cr-chevron", text: this.queueExpanded ? "▾" : "▸" });
     toggle.addEventListener("click", () => {
       this.queueExpanded = !this.queueExpanded;
       this.renderQueueSection();

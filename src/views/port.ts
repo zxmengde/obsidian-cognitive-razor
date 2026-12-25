@@ -21,7 +21,6 @@ import type {
   ProviderConfig,
   ProviderProbeResult,
   QueueSnapshot,
-  RedlinkCandidate,
   Result,
   TaskType,
   VectorMaintenanceReport,
@@ -51,13 +50,6 @@ export interface TaskAvailability {
 export interface ConfirmCreateResult {
   file: TFile;
   title: string;
-}
-
-export interface RedlinkBatchResult {
-  succeededIds: string[];
-  /** succeededIds 中没有新建笔记、只把链接改到已有笔记的数量。 */
-  relinked: number;
-  failed: Array<{ id: string; message: string }>;
 }
 
 export interface ExpandConfirmResult {
@@ -142,16 +134,12 @@ export interface WorkbenchPort {
   defineConcept(input: string, signal?: AbortSignal): Promise<Result<DefinePreview>>;
   confirmCreate(concept: ConfirmedConcept): Promise<Result<ConfirmCreateResult>>;
 
-  // 待建红链
-  getRedlinks(): RedlinkCandidate[];
-  subscribeRedlinks?(listener: () => void): () => void;
-  batchCreateRedlinks(items: Array<{ id: string; type: CRType }>): Promise<Result<RedlinkBatchResult>>;
-
   // 当前笔记信息与动作
   getActiveFile?(): TFile | null;
   getNoteInfo(file: TFile): Promise<ActiveNoteInfo>;
   subscribeActiveFile?(listener: (file: TFile | null) => void): () => void;
   subscribeNotesChange?(listener: () => void): () => void;
+  subscribeSettings?(listener: () => void): () => void;
   openFile?(path: string): Promise<void>;
   openSettings?(): void;
 

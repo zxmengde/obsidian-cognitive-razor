@@ -31,7 +31,7 @@ export default class CognitiveRazorPlugin extends Plugin {
   private readonly queueListeners = new Set<(snap: QueueSnapshot) => void>();
   private readonly dupListeners = new Set<() => void>();
   private readonly noteListeners = new Set<() => void>();
-  private readonly redlinkListeners = new Set<() => void>();
+  private readonly settingsListeners = new Set<() => void>();
   private runtimeBridgeUnsubs: Array<() => void> = [];
 
   async onload(): Promise<void> {
@@ -80,7 +80,7 @@ export default class CognitiveRazorPlugin extends Plugin {
     this.queueListeners.clear();
     this.dupListeners.clear();
     this.noteListeners.clear();
-    this.redlinkListeners.clear();
+    this.settingsListeners.clear();
     await this.disposeRuntime();
   }
 
@@ -133,16 +133,16 @@ export default class CognitiveRazorPlugin extends Plugin {
       wb.subscribeNotesChange ? wb.subscribeNotesChange(() => {
         for (const fn of this.noteListeners) fn();
       }) : () => {},
-      wb.subscribeRedlinks ? wb.subscribeRedlinks(() => {
-        for (const fn of this.redlinkListeners) fn();
-      }) : () => {},
+      this.settingsStore.subscribe(() => {
+        for (const fn of this.settingsListeners) fn();
+      }),
     ];
     // 新运行时就绪后立刻同步一次界面与状态栏快照。
     const snap = wb.getQueueSnapshot();
     for (const fn of this.queueListeners) fn(snap);
     for (const fn of this.dupListeners) fn();
     for (const fn of this.noteListeners) fn();
-    for (const fn of this.redlinkListeners) fn();
+    for (const fn of this.settingsListeners) fn();
   }
 
   private detachRuntimeBridges(): void {
@@ -213,12 +213,6 @@ export default class CognitiveRazorPlugin extends Plugin {
     return {
       defineConcept: async (input, signal) => (await asyncPort()).defineConcept(input, signal),
       confirmCreate: async (concept) => (await asyncPort()).confirmCreate(concept),
-      getRedlinks: () => syncPort()?.getRedlinks() ?? [],
-      subscribeRedlinks: (listener) => {
-        this.redlinkListeners.add(listener);
-        return () => { this.redlinkListeners.delete(listener); };
-      },
-      batchCreateRedlinks: async (items) => (await asyncPort()).batchCreateRedlinks(items),
 
       getActiveFile: () => this.app.workspace.getActiveFile(),
       getNoteInfo: async (file) => (await asyncPort()).getNoteInfo(file),
@@ -234,6 +228,10 @@ export default class CognitiveRazorPlugin extends Plugin {
       subscribeNotesChange: (listener) => {
         this.noteListeners.add(listener);
         return () => { this.noteListeners.delete(listener); };
+      },
+      subscribeSettings: (listener) => {
+        this.settingsListeners.add(listener);
+        return () => { this.settingsListeners.delete(listener); };
       },
       openFile: async (filePath) => { await this.app.workspace.openLinkText(filePath, "", false); },
       openSettings: () => this.openSettingsTab(),

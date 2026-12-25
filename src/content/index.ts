@@ -67,11 +67,3 @@ export {
   type EditableNoteParts,
   type PatchApplyResult,
 } from "./patch";
-
-export {
-  scanRedlinks,
-  scanRedlinksFromMap,
-  splitStandardName,
-  type RedlinkScanMapInput,
-  type RedlinkScanResult,
-} from "./redlinks";

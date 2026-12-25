@@ -24,9 +24,6 @@ import {
   renderNoteMarkdown,
   repairLatexText,
   sanitizeExtendedModelText,
-  scanRedlinks,
-  scanRedlinksFromMap,
-  splitStandardName,
   toggleIssueChecked,
   unwrapMarkdownCodeFence,
   validateDefineOutput,
@@ -617,101 +614,5 @@ describe("Patch locator & atomic applier", () => {
     const conflict = await applyPatchesAtomically(app, file, raw, items, [1]);
     expect(conflict.ok).toBe(false);
     if (!conflict.ok) expect(conflict.error.code).toBe("E321_MERGE_CONTENT_CHANGED");
-  });
-});
-
-describe("Redlink scanner", () => {
-  it("splits nested-paren standard names, locks deepest directory, completes relative subpaths, merges duplicates, filters junk, and caps at 50", () => {
-    expect(splitStandardName("密度泛函理论 (Density Functional Theory (DFT))")).toEqual({
-      chinese: "密度泛函理论",
-      english: "Density Functional Theory (DFT)",
-    });
-
-    const scheme: DirectoryScheme = { ...DEFAULT_DIRECTORY_SCHEME };
-    const unresolvedLinks: Record<string, Record<string, number>> = {
-      "A.md": {
-        "C-知识库/1-领域/量子光学 (Quantum Optics)": 2,
-        "量子光学 (Quantum Optics)": 3, // 裸名合并进显式路径
-        "1-领域/计算物理 (Computational Physics)": 4, // 相对路径补全
-        "哈密顿量学说 (Hamiltonian Doctrine)": 2, // 学说 -> theory（先于学）
-        "热力学学 (Dummy)": 2,
-        "多体问题 (Many-body Problem)": 2,
-        "负反馈机制 (Negative Feedback Mechanism)": 2,
-        "光子 (Photon)": 2,
-        "C-知识库/4-实体/已存在 (Exists)": 9,
-        "diagram.png": 10,
-        "{{template}}": 5,
-        ".hidden": 2,
-        "非法/带:冒号": 1,
-      },
-    };
-    for (let i = 0; i < 60; i++) {
-      unresolvedLinks["A.md"][`概念${i} (Concept ${i})`] = 1;
-    }
-
-    const res = scanRedlinksFromMap({
-      unresolvedLinks,
-      directoryScheme: scheme,
-      fileExists: (p) => p === "C-知识库/4-实体/已存在 (Exists).md",
-    });
-
-    expect(res.totalCount).toBeGreaterThan(50);
-    expect(res.items).toHaveLength(50);
-
-    const qo = res.items.find((i) => i.displayName === "量子光学 (Quantum Optics)");
-    expect(qo).toMatchObject({
-      targetPath: "C-知识库/1-领域/量子光学 (Quantum Optics).md",
-      inferredType: "domain",
-      typeLocked: true,
-      referenceCount: 5,
-    });
-
-    const cp = res.items.find((i) => i.displayName === "计算物理 (Computational Physics)");
-    expect(cp).toMatchObject({
-      targetPath: "C-知识库/1-领域/计算物理 (Computational Physics).md",
-      inferredType: "domain",
-      typeLocked: true,
-      referenceCount: 4,
-    });
-
-    const doc = res.items.find((i) => i.displayName === "哈密顿量学说 (Hamiltonian Doctrine)");
-    expect(doc?.inferredType).toBe("theory");
-    expect(doc?.typeLocked).toBe(false);
-
-    expect(res.items.find((i) => i.displayName === "多体问题 (Many-body Problem)")?.inferredType).toBe("issue");
-    expect(res.items.find((i) => i.displayName === "负反馈机制 (Negative Feedback Mechanism)")?.inferredType).toBe("mechanism");
-    expect(res.items.find((i) => i.displayName === "光子 (Photon)")?.inferredType).toBe("entity");
-    expect(res.items.some((i) => i.displayName === "diagram.png")).toBe(false);
-    expect(res.items.some((i) => i.displayName === "已存在 (Exists)")).toBe(false);
-
-    // 验证同类型同英文名异译名红链归并（短缩写不误合并）
-    const mergedRes = scanRedlinksFromMap({
-      unresolvedLinks: {
-        "A.md": {
-          "C-知识库/2-议题/心灵因果 (Mental Causation)": 2,
-          "C-知识库/2-议题/量子电动力学 (QED)": 1,
-        },
-        "B.md": {
-          "C-知识库/2-议题/心理因果 (Mental Causation)": 1,
-          "C-知识库/2-议题/证毕 (QED)": 1,
-        },
-      },
-      directoryScheme: scheme,
-      fileExists: () => false,
-    });
-    const mental = mergedRes.items.find((i) => i.displayName === "心灵因果 (Mental Causation)");
-    expect(mental).toMatchObject({
-      referenceCount: 3,
-      sources: ["A.md", "B.md"],
-      variantTargets: ["C-知识库/2-议题/心理因果 (Mental Causation).md"],
-    });
-    expect(mergedRes.items.some((i) => i.displayName === "心理因果 (Mental Causation)")).toBe(false);
-    expect(mergedRes.items.filter((i) => i.displayName.endsWith("(QED)"))).toHaveLength(2);
-
-    // 验证 scanRedlinks 封装直接读 app.metadataCache.unresolvedLinks
-    const { app } = createMemoryVaultApp({}, { "B.md": { "相对论 (Relativity)": 2 } });
-    const appRes = scanRedlinks(app, scheme);
-    expect(appRes.totalCount).toBe(1);
-    expect(appRes.items[0].inferredType).toBe("theory");
   });
 });

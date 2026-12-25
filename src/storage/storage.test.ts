@@ -341,7 +341,7 @@ describe("SettingsStore", () => {
     expect(res1.ok).toBe(false);
     if (!res1.ok) expect(res1.error.code).toBe("E303_STORAGE_ERROR");
     expect(saveData).not.toHaveBeenCalled();
-    expect(storeUndefined.getSettings().similarityThreshold).toBe(0.85);
+    expect(storeUndefined.getSettings().similarityThreshold).toBe(0.72);
 
     const storeThrow = new SettingsStore({
       loadData: async () => {
@@ -852,7 +852,7 @@ describe("backupAndResetData", () => {
 
     // 校验快照内容与既有旧备份仍完好。
     expect(await fs.readFile(path.join(res.value.backupDir, "runtime", "vectors.bin"))).toEqual(Buffer.from([1, 2, 3, 4]));
-    expect(await fs.readFile(path.join(res.value.backupDir, "settings.json"), "utf8")).toContain('"similarityThreshold": 0.85');
+    expect(await fs.readFile(path.join(res.value.backupDir, "settings.json"), "utf8")).toContain('"similarityThreshold": 0.72');
     expect(await fs.readFile(path.join(dataDir, "backups", "older", "keep.txt"), "utf8")).toBe("old-backup");
 
     // 活动运行文件与目录均已清理。
