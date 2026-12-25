@@ -4,6 +4,7 @@
  * Scheduling metadata is persisted to `<pluginDir>/data/queue-state.json`
  * (`version: "1.0.0"`, compatible with v1). Raw payloads and live progress
  * text stay in memory only, and are cleared once a task completes or cancels.
+ * After a restart executors rebuild a missing payload from the current notes.
  */
 
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";

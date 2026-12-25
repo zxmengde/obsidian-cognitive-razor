@@ -1395,3 +1395,123 @@ describe("DuplicateMergeEngine", () => {
     await queue.dispose();
   });
 });
+
+describe("tasks retried after a restart", () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), "cr-restart-"));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it("rebuilds the missing payload of write, verify, cards and merge tasks from the notes", async () => {
+    const settingsStore = makeSettingsStore({ enableAutoVerify: false, enableSemanticIndexing: false });
+    const vault = createMemoryVault();
+    const addNote = (cruid: string, name: string, body: string, parents = "[]"): string => {
+      const filePath = `C-知识库/4-实体/${name}.md`;
+      vault.setFile(
+        filePath,
+        `---\ncruid: "${cruid}"\ntype: entity\nname: "${name}"\nstatus: seed\ncreated: "2026-01-01 00:00:00"\nupdated: "2026-01-01 00:00:00"\naliases: []\ntags: []\nparents: ${parents}\n---\n\n${body}`,
+      );
+      return filePath;
+    };
+    const failedTask = (stageId: string, nodeId: string, filePath: string, order: number, workflowId: string) => ({
+      id: `task-${stageId}`,
+      workflowId,
+      nodeId,
+      stageId,
+      state: "failed",
+      queueOrder: order,
+      filePath,
+      conceptType: "entity",
+      createdAt: 1,
+      updatedAt: 1,
+      attempt: 1,
+      error: { code: "E310_INVALID_STATE", message: "缺少上下文", kind: "known" },
+    });
+    const writePath = addNote("w1", "熵 (Entropy)", "## 定义\n状态不确定性的度量\n", "[\"[[热力学]]\"]");
+    const verifyPath = addNote("v1", "焓 (Enthalpy)", "焓的正文");
+    const cardsPath = addNote("k1", "功 (Work)", "功的正文");
+    const canonicalPath = addNote("c1", "主概念", "主内容");
+    addNote("r1", "旧概念", "旧内容");
+    await mkdir(path.dirname(path.join(tmpDir, QUEUE_STATE_RELATIVE_PATH)), { recursive: true });
+    await writeFile(
+      path.join(tmpDir, QUEUE_STATE_RELATIVE_PATH),
+      JSON.stringify({
+        version: "1.0.0",
+        paused: false,
+        nextQueueOrder: 5,
+        tasks: [
+          failedTask("core", "w1", writePath, 1, "create-1"),
+          failedTask("verify", "v1", verifyPath, 2, "verify-1"),
+          failedTask("cards", "k1", cardsPath, 3, "cards-1"),
+          failedTask("merge", "c1", canonicalPath, 4, "merge-pair-1"),
+        ],
+      }),
+    );
+
+    const ports = createMockPorts();
+    const buildWriteStage = vi.spyOn(ports.promptBuilder, "buildWriteStage");
+    const buildVerify = vi.spyOn(ports.promptBuilder, "buildVerify");
+    const buildCards = vi.spyOn(ports.promptBuilder, "buildCards");
+    const buildMerge = vi.spyOn(ports.promptBuilder, "buildMerge");
+    const llm = createMockLlm(settingsStore, {
+      chat: async (req) => {
+        if (req.requestLabel === "verify") return ok({ content: "核查完成" });
+        if (req.requestLabel === "cards") return ok({ content: "Q: 问\nA: 答" });
+        if (req.requestLabel === "tag") return ok({ content: JSON.stringify({ aliases: [], tags: [] }) });
+        if (req.requestLabel === "duplicate-merge") {
+          return ok({
+            content: JSON.stringify({
+              body: "合并正文", name: "主概念", aliases: [], tags: [], parents: [], sourceUids: [], conflicts: [],
+            }),
+          });
+        }
+        return ok({ content: JSON.stringify({ text: "写作内容" }) });
+      },
+    });
+    const queue = new TaskQueue({ pluginDir: tmpDir, settingsStore, logger: makeLogger() });
+    const deps = {
+      app: vault.app,
+      settingsStore,
+      notesStore: vault.notesStore,
+      vectorStore: createMemoryVectorStore(),
+      duplicateStore: createMemoryDuplicateStore([
+        { id: "pair-1", nodeIdA: "c1", nodeIdB: "r1", type: "entity", similarity: 0.9, status: "pending" },
+      ]),
+      llm,
+      queue,
+      ...ports,
+      logger: makeLogger(),
+    };
+    new CreateExpandWorkflow(deps);
+    new VerifyCardsWorkflow(deps);
+    const engine = new DuplicateMergeEngine({
+      ...deps,
+      pluginDir: tmpDir,
+      canReindex: () => ok(undefined),
+      reindexNote: async () => ok({ indexed: true }),
+    });
+
+    await queue.initialize();
+    await queue.retryAllFailed();
+    await queue.drain();
+
+    expect(queue.getSnapshot().tasks.filter((task) => task.state !== "completed")).toEqual([]);
+    expect(buildWriteStage.mock.calls[0][1].concept).toMatchObject({
+      type: "entity",
+      name: { chinese: "熵", english: "Entropy" },
+      coreDefinition: "状态不确定性的度量",
+      parents: ["[[热力学]]"],
+    });
+    expect(buildVerify).toHaveBeenCalledWith({ title: "焓 (Enthalpy)", type: "entity", body: "焓的正文" });
+    expect(buildCards).toHaveBeenCalledWith({ title: "功 (Work)", type: "entity", body: "功的正文" });
+    expect(buildMerge.mock.calls[0][0]).toMatchObject({ canonical: { nodeId: "c1" }, redundant: { nodeId: "r1" } });
+    const draft = await engine.loadMergeDraft("pair-1");
+    expect(draft.ok && draft.value?.body).toBe("合并正文");
+    await queue.dispose();
+  });
+});

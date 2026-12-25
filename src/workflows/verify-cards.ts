@@ -6,6 +6,7 @@ import { TFile, normalizePath } from "obsidian";
 import type { App } from "obsidian";
 import { CR_TYPES, DEFAULT_MODEL_CAPABILITIES } from "../shared/types";
 import type {
+  CRFrontmatter,
   CRType,
   ILlmClient,
   ILogger,
@@ -195,6 +196,23 @@ function stripFrontmatter(raw: string): string {
   return raw.replace(FRONTMATTER_REGEX, "");
 }
 
+type VerifyPayload = {
+  filePath: string;
+  title: string;
+  type: CRType;
+  body: string;
+  presentation?: PluginSettings["verifyReportPresentation"];
+};
+
+type CardsPayload = {
+  sourcePath: string;
+  targetPath: string;
+  title: string;
+  noteType: CRType;
+  body: string;
+  modelConfig?: ResolvedTaskConfig;
+};
+
 export class VerifyCardsWorkflow {
   private readonly deps: VerifyCardsDeps;
   private readonly cardStartsInFlight = new Set<string>();
@@ -215,14 +233,9 @@ export class VerifyCardsWorkflow {
 
     const read = await this.deps.notesStore.readNote(file);
     if (!read.ok) return read;
-    const { frontmatter, body } = read.value;
-    if (!frontmatter.cruid || !CR_TYPES.includes(frontmatter.type)) {
-      return err("E101_INVALID_INPUT", "只能核查合法的 Cognitive Razor 知识节点");
-    }
-    const cleanBody = stripVerifyReport(body).trim();
-    if (!cleanBody) {
-      return err("E101_INVALID_INPUT", "当前笔记正文为空，无法执行核查");
-    }
+    const { frontmatter } = read.value;
+    const snapshot = this.buildVerifyPayload(file, read.value);
+    if (!snapshot.ok) return snapshot;
 
     const workflowId = `verify-${generateUuid()}`;
     return this.deps.queue.enqueue({
@@ -232,42 +245,50 @@ export class VerifyCardsWorkflow {
       noteTitle: frontmatter.name,
       filePath: file.path,
       conceptType: frontmatter.type,
-      payload: {
-        filePath: file.path,
-        title: frontmatter.name,
-        type: frontmatter.type,
-        body: cleanBody,
-        presentation: settings.verifyReportPresentation,
-      },
+      payload: { ...snapshot.value, presentation: settings.verifyReportPresentation },
     });
+  }
+
+  private buildVerifyPayload(
+    file: TFile,
+    note: { frontmatter: CRFrontmatter; body: string },
+  ): Result<VerifyPayload> {
+    const { frontmatter, body } = note;
+    if (!frontmatter.cruid || !CR_TYPES.includes(frontmatter.type)) {
+      return err("E101_INVALID_INPUT", "只能核查合法的 Cognitive Razor 知识节点");
+    }
+    const cleanBody = stripVerifyReport(body).trim();
+    if (!cleanBody) {
+      return err("E101_INVALID_INPUT", "当前笔记正文为空，无法执行核查");
+    }
+    return ok({ filePath: file.path, title: frontmatter.name, type: frontmatter.type, body: cleanBody });
   }
 
   private async executeVerifyTask(
     task: TaskRecord,
     context: TaskExecutionContext,
   ): Promise<Result<void>> {
-    const payload = task.payload as {
-      filePath?: string;
-      title?: string;
-      type?: CRType;
-      body?: string;
-      presentation?: PluginSettings["verifyReportPresentation"];
-    } | undefined;
-
+    let payload = task.payload as VerifyPayload | undefined;
     const targetPath = payload?.filePath ?? task.filePath;
-    if (!targetPath || !payload?.body || !payload?.type) {
-      return err("E310_INVALID_STATE", "核查任务缺少笔记快照，请重新发起核查");
-    }
+    if (!targetPath) return err("E310_INVALID_STATE", "核查任务缺少文件路径，请重新发起核查");
     const file = this.deps.notesStore.getFileByCruid(task.nodeId)
       ?? this.getTFileByPath(targetPath);
     if (!file) return err("E301_FILE_NOT_FOUND", `找不到目标笔记: ${targetPath}`);
+    if (!payload) {
+      // 队列文件不保存 payload，重启后按笔记当前内容重建。
+      const read = await this.deps.notesStore.readNote(file);
+      if (!read.ok) return read;
+      const restored = this.buildVerifyPayload(file, read.value);
+      if (!restored.ok) return restored;
+      payload = restored.value;
+    }
 
     const settings = this.deps.settingsStore.getSettings();
     const resolved = this.deps.llm.resolveTaskConfig(settings, "verify");
     if (!resolved.ok) return resolved;
 
     const prompt = this.deps.promptBuilder.buildVerify({
-      title: payload.title ?? file.basename,
+      title: payload.title,
       type: payload.type,
       body: payload.body,
     });
@@ -476,22 +497,9 @@ export class VerifyCardsWorkflow {
 
       const read = await this.deps.notesStore.readNote(file);
       if (!read.ok) return read;
-      const { frontmatter, body } = read.value;
-      if (!frontmatter.cruid || !CR_TYPES.includes(frontmatter.type)) {
-        return err("E101_INVALID_INPUT", "只能为合法的 Cognitive Razor 知识节点生成记忆卡片");
-      }
-
-      const targetRes = computeCardsTargetPath(
-        file.path,
-        settings.cardsSourceRoot,
-        settings.cardsTargetRoot,
-      );
-      if (!targetRes.ok) return targetRes;
-
-      const cleanBody = stripVerifyReport(body).trim();
-      if (!cleanBody) {
-        return err("E101_INVALID_INPUT", "当前笔记没有可生成卡片的正文");
-      }
+      const { frontmatter } = read.value;
+      const snapshot = this.buildCardsPayload(file, read.value, settings);
+      if (!snapshot.ok) return snapshot;
 
       const workflowId = `cards-${generateUuid()}`;
       const enqueued = await this.deps.queue.enqueue({
@@ -501,14 +509,7 @@ export class VerifyCardsWorkflow {
         noteTitle: frontmatter.name,
         filePath: file.path,
         conceptType: frontmatter.type,
-        payload: {
-          sourcePath: file.path,
-          targetPath: targetRes.value,
-          title: frontmatter.name,
-          noteType: frontmatter.type,
-          body: cleanBody,
-          modelConfig: modelConfig.value,
-        },
+        payload: { ...snapshot.value, modelConfig: modelConfig.value },
       });
       if (!enqueued.ok) return enqueued;
 
@@ -529,7 +530,7 @@ export class VerifyCardsWorkflow {
 
       return ok({
         taskId: enqueued.value,
-        targetPath: targetRes.value,
+        targetPath: snapshot.value.targetPath,
         ...(warning ? { warning } : {}),
       });
     } finally {
@@ -537,31 +538,55 @@ export class VerifyCardsWorkflow {
     }
   }
 
+  private buildCardsPayload(
+    file: TFile,
+    note: { frontmatter: CRFrontmatter; body: string },
+    settings: PluginSettings,
+  ): Result<CardsPayload> {
+    const { frontmatter, body } = note;
+    if (!frontmatter.cruid || !CR_TYPES.includes(frontmatter.type)) {
+      return err("E101_INVALID_INPUT", "只能为合法的 Cognitive Razor 知识节点生成记忆卡片");
+    }
+    const target = computeCardsTargetPath(file.path, settings.cardsSourceRoot, settings.cardsTargetRoot);
+    if (!target.ok) return target;
+    const cleanBody = stripVerifyReport(body).trim();
+    if (!cleanBody) {
+      return err("E101_INVALID_INPUT", "当前笔记没有可生成卡片的正文");
+    }
+    return ok({
+      sourcePath: file.path,
+      targetPath: target.value,
+      title: frontmatter.name,
+      noteType: frontmatter.type,
+      body: cleanBody,
+    });
+  }
+
   private async executeCardsTask(
     task: TaskRecord,
     context: TaskExecutionContext,
   ): Promise<Result<void>> {
-    const payload = task.payload as {
-      sourcePath?: string;
-      targetPath?: string;
-      title?: string;
-      noteType?: CRType;
-      body?: string;
-      modelConfig?: ResolvedTaskConfig;
-    } | undefined;
-
-    if (!payload?.targetPath || !payload.body || !payload.noteType) {
-      return err("E310_INVALID_STATE", "卡片任务缺少内容快照，请从源笔记重新生成");
+    const settings = this.deps.settingsStore.getSettings();
+    let payload = task.payload as CardsPayload | undefined;
+    if (!payload) {
+      // 队列文件不保存 payload，重启后按源笔记当前内容重建。
+      const file = this.deps.notesStore.getFileByCruid(task.nodeId)
+        ?? (task.filePath ? this.getTFileByPath(task.filePath) : null);
+      if (!file) return err("E301_FILE_NOT_FOUND", `找不到源笔记: ${task.filePath ?? task.nodeId}`);
+      const read = await this.deps.notesStore.readNote(file);
+      if (!read.ok) return read;
+      const restored = this.buildCardsPayload(file, read.value, settings);
+      if (!restored.ok) return restored;
+      payload = restored.value;
     }
 
-    const settings = this.deps.settingsStore.getSettings();
     const resolved = payload.modelConfig
       ? ok(payload.modelConfig)
       : resolveCardsTaskConfig(settings, this.deps.llm);
     if (!resolved.ok) return resolved;
 
     const prompt = this.deps.promptBuilder.buildCards({
-      title: payload.title ?? task.noteTitle ?? "未命名概念",
+      title: payload.title,
       type: payload.noteType,
       body: payload.body,
     });

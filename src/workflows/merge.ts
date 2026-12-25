@@ -25,6 +25,7 @@ import type {
   DuplicateMergeOperation,
   DuplicateMergeOperationsStore,
   DuplicateMergePhase,
+  DuplicatePair,
   IDuplicateStore,
   ILlmClient,
   ILogger,
@@ -730,6 +731,13 @@ export interface StartMergeDraftResult {
   reused: boolean;
 }
 
+type MergeTaskPayload = {
+  pairId: string;
+  type: CRFrontmatter["type"];
+  canonical: DuplicateMergeNoteSnapshot;
+  redundant: DuplicateMergeNoteSnapshot;
+};
+
 export class DuplicateMergeEngine {
   private readonly deps: DuplicateMergeDeps;
   private readonly operationsPath: string;
@@ -867,43 +875,57 @@ export class DuplicateMergeEngine {
       return err("E102_CONFIG_ERROR", `合并任务模型不可用: ${model.error.message}`, model.error.details);
     }
 
-    const canonical = await this.readSnapshot(canonicalNodeId);
-    const redundant = await this.readSnapshot(redundantNodeId);
-    if (!canonical.ok) return canonical;
-    if (!redundant.ok) return redundant;
+    const snapshot = await this.captureMergePayload(pair, canonicalNodeId, redundantNodeId);
+    if (!snapshot.ok) return snapshot;
+    const { canonical, redundant } = snapshot.value;
 
     const workflowId = `merge-${safePairFileName(pairId)}`;
     const enqueued = await this.deps.queue.enqueue({
       workflowId,
       nodeId: canonicalNodeId,
       stageId: "merge",
-      noteTitle: `${canonical.value.frontmatter.name} ⇐ ${redundant.value.frontmatter.name}`,
-      filePath: canonical.value.path,
+      noteTitle: `${canonical.frontmatter.name} ⇐ ${redundant.frontmatter.name}`,
+      filePath: canonical.path,
       conceptType: pair.type,
-      payload: {
-        pairId,
-        type: pair.type,
-        canonical: canonical.value,
-        redundant: redundant.value,
-      },
+      payload: snapshot.value,
     });
     if (!enqueued.ok) return enqueued;
     return ok({ taskId: enqueued.value, workflowId, reused: false });
+  }
+
+  private async captureMergePayload(
+    pair: DuplicatePair,
+    canonicalNodeId: string,
+    redundantNodeId: string,
+  ): Promise<Result<MergeTaskPayload>> {
+    const canonical = await this.readSnapshot(canonicalNodeId);
+    if (!canonical.ok) return canonical;
+    const redundant = await this.readSnapshot(redundantNodeId);
+    if (!redundant.ok) return redundant;
+    return ok({ pairId: pair.id, type: pair.type, canonical: canonical.value, redundant: redundant.value });
+  }
+
+  /** 队列文件不保存 payload，重启后按重复对和两篇笔记的当前内容重建。 */
+  private async restoreMergePayload(task: TaskRecord): Promise<Result<MergeTaskPayload>> {
+    const pair = this.deps.duplicateStore
+      .getPendingPairs()
+      .find((item) => task.workflowId === `merge-${safePairFileName(item.id)}`);
+    if (!pair || (task.nodeId !== pair.nodeIdA && task.nodeId !== pair.nodeIdB)) {
+      return err("E311_NOT_FOUND", "重复对不存在或已处理");
+    }
+    const redundantNodeId = task.nodeId === pair.nodeIdA ? pair.nodeIdB : pair.nodeIdA;
+    return this.captureMergePayload(pair, task.nodeId, redundantNodeId);
   }
 
   private async executeMergeDraftTask(
     task: TaskRecord,
     context: TaskExecutionContext,
   ): Promise<Result<void>> {
-    const payload = task.payload as {
-      pairId?: string;
-      type?: CRFrontmatter["type"];
-      canonical?: DuplicateMergeNoteSnapshot;
-      redundant?: DuplicateMergeNoteSnapshot;
-    } | undefined;
-    if (!payload?.pairId || !payload.type || !payload.canonical || !payload.redundant) {
-      return err("E310_INVALID_STATE", "合并任务缺少笔记快照，请重新发起");
-    }
+    const input = task.payload
+      ? ok(task.payload as MergeTaskPayload)
+      : await this.restoreMergePayload(task);
+    if (!input.ok) return input;
+    const payload = input.value;
 
     const settings = this.deps.settingsStore.getSettings();
     const resolved = this.deps.llm.resolveTaskConfig(settings, "merge");

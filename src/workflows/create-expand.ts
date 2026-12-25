@@ -391,21 +391,26 @@ export class CreateExpandWorkflow {
     task: TaskRecord,
     context: TaskExecutionContext,
   ): Promise<Result<void>> {
+    if (!task.filePath) return err("E310_INVALID_STATE", "写作任务缺少文件路径，请重新创建");
+    const settings = this.deps.settingsStore.getSettings();
     const payload = task.payload as {
       concept?: ConfirmedConcept;
       directoryScheme?: DirectoryScheme;
       enableAutoVerify?: boolean;
     } | undefined;
-    if (!payload?.concept || !task.filePath) {
-      return err("E310_INVALID_STATE", "写作任务缺少概念上下文，请重新创建");
+    let concept = payload?.concept;
+    if (!concept) {
+      // 队列文件不保存 payload，重启后从种子笔记还原概念，否则等待和重试的任务都会失败。
+      const restored = await this.restoreConcept(task, task.filePath);
+      if (!restored.ok) return restored;
+      concept = restored.value;
     }
+    const enableAutoVerify = payload?.enableAutoVerify ?? settings.enableAutoVerify === true;
 
-    const settings = this.deps.settingsStore.getSettings();
     const resolved = this.deps.llm.resolveTaskConfig(settings, "write");
     if (!resolved.ok) return resolved;
 
-    const concept = payload.concept;
-    const directoryScheme = payload.directoryScheme ?? { ...settings.directoryScheme };
+    const directoryScheme = payload?.directoryScheme ?? { ...settings.directoryScheme };
     const stages = getWriteStages(concept.type);
     const file = this.deps.notesStore.getFileByCruid(task.nodeId)
       ?? this.getTFileByPath(task.filePath);
@@ -574,7 +579,7 @@ export class CreateExpandWorkflow {
       );
     }
 
-    if (payload.enableAutoVerify && this.autoVerifyHandler) {
+    if (enableAutoVerify && this.autoVerifyHandler) {
       postTasks.push(
         this.autoVerifyHandler(file).then((res) => {
           if (!res.ok) {
@@ -589,6 +594,21 @@ export class CreateExpandWorkflow {
 
     await Promise.allSettled(postTasks);
     return ok(undefined);
+  }
+
+  private async restoreConcept(task: TaskRecord, filePath: string): Promise<Result<ConfirmedConcept>> {
+    const file = this.deps.notesStore.getFileByCruid(task.nodeId) ?? this.getTFileByPath(filePath);
+    if (!file) return err("E301_FILE_NOT_FOUND", `找不到目标笔记: ${filePath}`);
+    const read = await this.deps.notesStore.readNote(file);
+    if (!read.ok) return read;
+    const { frontmatter, body } = read.value;
+    return ok({
+      type: frontmatter.type,
+      name: parseConceptName(frontmatter.name),
+      coreDefinition: extractSectionText(body, ["定义"]) ?? "",
+      source: "define",
+      parents: frontmatter.parents,
+    });
   }
 
   private async executeTagTask(
