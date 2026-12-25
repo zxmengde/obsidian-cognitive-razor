@@ -15,6 +15,7 @@ import {
   UNCERTAIN_KIND,
   mapStreamError,
 } from "./errors";
+import { geminiAnswerText } from "./protocols";
 
 export type StreamProtocol =
   | "openai-chat-completions"
@@ -311,7 +312,7 @@ function extractDeltaTextFromEvent(protocol: StreamProtocol, data: Record<string
     case "gemini-generative-language": {
       const candidate = asRecord(Array.isArray(data.candidates) ? data.candidates[0] : undefined);
       const parts = Array.isArray(asRecord(candidate?.content)?.parts) ? (asRecord(candidate?.content)!.parts as unknown[]) : [];
-      return parts.map((p) => (typeof asRecord(p)?.text === "string" ? asRecord(p)!.text as string : "")).join("");
+      return parts.map((p) => geminiAnswerText(p) ?? "").join("");
     }
     case "anthropic-messages": {
       if (type !== "content_block_delta") return "";
@@ -646,10 +647,7 @@ function aggregateGemini(events: StreamEvent[]): Result<unknown> {
       const parts = Array.isArray(asRecord(candidate.content)?.parts)
         ? (asRecord(candidate.content)!.parts as unknown[])
         : [];
-      for (const part of parts) {
-        const record = asRecord(part);
-        if (typeof record?.text === "string") text += record.text;
-      }
+      for (const part of parts) text += geminiAnswerText(part) ?? "";
       if (typeof candidate.finishReason === "string") finishReason = candidate.finishReason;
       const grounding = asRecord(candidate.groundingMetadata);
       if (grounding) groundingMetadata = mergeGeminiMetadata(groundingMetadata, grounding);

@@ -333,6 +333,43 @@ describe("protocols request building & response parsing", () => {
     }
   });
 
+  it("drops gemini thought parts from progress, streamed and plain responses", () => {
+    const body = [
+      'data: {"candidates":[{"content":{"parts":[{"text":"Reviewing the note.\\n\\n","thought":true}]}}]}',
+      'data: {"candidates":[{"content":{"parts":[{"text":"思考","thought":true},{"text":"结论"}]}}]}',
+      'data: {"candidates":[{"content":{"parts":[{"text":"正确。"}]},"finishReason":"STOP"}]}',
+      "",
+    ].join("\n");
+    const deltas: string[] = [];
+    createProgressTracker("gemini-generative-language", (d) => deltas.push(d))?.(body);
+    expect(deltas.join("")).toBe("结论正确。");
+    const streamed = aggregateProviderStream("gemini-generative-language", body);
+    expect(streamed.ok).toBe(true);
+    if (streamed.ok) {
+      const parsed = parseGeminiGenerateResponse(streamed.value);
+      expect(parsed.ok && parsed.value.content).toBe("结论正确。");
+    }
+
+    const plain = parseGeminiGenerateResponse({
+      candidates: [{
+        content: { parts: [{ text: "Reviewing.", thought: true }, { text: "结论正确。" }] },
+        finishReason: "STOP",
+        groundingMetadata: {
+          groundingChunks: [{ web: { uri: "https://example.edu/paper", title: "Paper" } }],
+          groundingSupports: [{
+            segment: { partIndex: 1, startIndex: 0, endIndex: 6, text: "结论" },
+            groundingChunkIndices: [0],
+          }],
+        },
+      }],
+    });
+    expect(plain.ok).toBe(true);
+    if (plain.ok) {
+      expect(plain.value.content).toBe("结论正确。");
+      expect(plain.value.citations).toContainEqual({ url: "https://example.edu/paper", title: "Paper", startIndex: 0, endIndex: 2 });
+    }
+  });
+
   it("builds gemini requests with uppercase serviceTier and converts UTF-8 citation offsets", () => {
     const provider = makeProvider({ apiFormat: "gemini-generative-language", baseUrl: "https://generativelanguage.googleapis.com" });
     const plan = buildChatRequestPlan("gemini-generative-language", {

@@ -655,7 +655,7 @@ function isMidSurrogatePair(text: string, index: number): boolean {
 }
 
 interface GeminiCandidate {
-  content?: { parts?: Array<{ text?: string }> };
+  content?: { parts?: Array<{ text?: string; thought?: boolean }> };
   finishReason?: string;
   groundingMetadata?: {
     groundingChunks?: Array<{ web?: { uri?: string; title?: string } }>;
@@ -664,6 +664,12 @@ interface GeminiCandidate {
       groundingChunkIndices?: number[];
     }>;
   };
+}
+
+/** 取 Gemini part 的正文；thought 为 true 的是模型思考摘要，未请求时服务也可能返回，不能算作回答。 */
+export function geminiAnswerText(part: unknown): string | undefined {
+  const record = asRecord(part);
+  return typeof record?.text === "string" && record.thought !== true ? record.text : undefined;
 }
 
 /** 提取 Gemini groundingMetadata 引用；官方 startIndex/endIndex 为 UTF-8 字节偏移，自动换算为 UTF-16。 */
@@ -684,8 +690,8 @@ function extractGeminiCitations(candidate: GeminiCandidate | undefined, content:
   let running = 0;
   const parts = candidate?.content?.parts ?? [];
   for (let i = 0; i < parts.length; i++) {
-    const text = parts[i]?.text;
-    if (typeof text === "string") {
+    const text = geminiAnswerText(parts[i]);
+    if (text !== undefined) {
       partRanges.set(i, { text, offset: running });
       running += text.length;
     }
@@ -946,7 +952,7 @@ export function parseGeminiGenerateResponse(raw: unknown): Result<ChatResponse> 
   if (parts !== undefined && (!Array.isArray(parts) || parts.some((p) => !asRecord(p)))) {
     return err("E210_MODEL_OUTPUT_INVALID", "Gemini parts 结构不受支持");
   }
-  const content = parts?.filter((p) => typeof p.text === "string").map((p) => p.text!).join("") ?? "";
+  const content = parts?.map((p) => geminiAnswerText(p) ?? "").join("") ?? "";
   if (!GEMINI_FINISH_REASONS.has(finishReason)) {
     return err("E210_MODEL_OUTPUT_INVALID", `Gemini 返回未支持的停止原因: ${finishReason}`);
   }
