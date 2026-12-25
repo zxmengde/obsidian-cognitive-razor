@@ -1,0 +1,1078 @@
+/**
+ * Define, Create, Expand, and Semantic Indexing workflows.
+ *
+ * Cross-module dependencies (W1 LLM, W2 Storage, W3 Content) are injected
+ * through small ports defined here using `../shared/types` contracts so
+ * `src/runtime.ts` can wire all workers cleanly without circular imports.
+ */
+
+import { TFile, normalizePath } from "obsidian";
+import type { App } from "obsidian";
+import { FIELD_HEADINGS, getWriteStages } from "../shared/stages";
+import type { StageDefinition } from "../shared/stages";
+import { CR_TYPES } from "../shared/types";
+import type {
+  CRFrontmatter,
+  CRType,
+  ChatMessage,
+  ChatResponseFormat,
+  ConfirmedConcept,
+  ConversationContinuation,
+  DefineCandidate,
+  DefinePreview,
+  DirectoryScheme,
+  ExpandCandidate,
+  IDuplicateStore,
+  ILlmClient,
+  ILogger,
+  INotesStore,
+  ISettingsStore,
+  IVectorStore,
+  PatchPreviewItem,
+  Result,
+  TaskRecord,
+  VerifyIssue,
+  WriteTaskStageId,
+} from "../shared/types";
+import {
+  err,
+  extractLinkTarget,
+  formatCRTimestamp,
+  formatConceptName,
+  generateUuid,
+  ok,
+  parseConceptName,
+  sanitizeFileName,
+  sanitizeStructuredValue,
+  sha256Hex,
+  stripVerifyReport,
+  uniqueStrings,
+} from "../shared/utils";
+import type { TaskExecutionContext, TaskQueue } from "./queue";
+
+// ============================================================================
+// 解耦端口接口（供 src/runtime.ts 注入 W1/W2/W3 实现）
+// ============================================================================
+
+export interface VaultContextSnapshot {
+  parentSummaries: Array<{ name: string; definition?: string; boundary?: string }>;
+  siblingNames: string[];
+}
+
+export interface WriteStagePromptContext {
+  concept: ConfirmedConcept;
+  directoryScheme: DirectoryScheme;
+  vaultContext?: VaultContextSnapshot;
+  existingBody?: string;
+}
+
+export interface MergePromptContext {
+  type: CRType;
+  sectionOrder: string[];
+  canonical: { nodeId: string; path: string; frontmatter: CRFrontmatter; content: string };
+  redundant: { nodeId: string; path: string; frontmatter: CRFrontmatter; content: string };
+}
+
+export interface PromptBuilderPort {
+  buildDefine(rawInput: string): Result<string>;
+  buildTag(context: { name: string; type: CRType; coreDefinition: string; body?: string }): Result<string>;
+  buildWriteStage(stage: StageDefinition, context: WriteStagePromptContext): Result<string>;
+  buildVerify(context: { title: string; type: CRType; body: string }): Result<string>;
+  buildVerifyFix(context: { body: string; issues: VerifyIssue[] }): Result<string>;
+  buildRevise(context: { body: string; instruction: string }): Result<string>;
+  buildCards(context: { title: string; type: CRType; body: string }): Result<string>;
+  buildMerge(context: MergePromptContext): Result<string>;
+  buildAbstractExpand?(context: {
+    title: string;
+    type: CRType;
+    body: string;
+    neighbors: Array<{ name: string; path: string; similarity: number }>;
+  }): Result<string>;
+}
+
+export interface SchemaValidatorPort {
+  getSchema(schemaKey: string): ChatResponseFormat | undefined;
+  validate<T = Record<string, unknown>>(schemaKey: string, rawJson: string): Result<T>;
+}
+
+export interface RendererPort {
+  renderStageFields(
+    type: CRType,
+    stageId: WriteTaskStageId,
+    data: Record<string, unknown>,
+    options?: { directoryScheme?: DirectoryScheme },
+  ): string;
+  mergeStageBody(
+    existingBody: string,
+    type: CRType,
+    stageId: WriteTaskStageId,
+    renderedSection: string,
+  ): string;
+  stripForEmbedding(rawContent: string): string;
+  renderMarkdown?(frontmatter: CRFrontmatter, body: string, existingRaw?: string): string;
+}
+
+export interface PatchPort {
+  anchorPatches(rawContent: string, rawPatches: Array<{ issueIndex?: number; original: string; replacement: string; reason: string }>, issues?: VerifyIssue[]): PatchPreviewItem[];
+  applyPatches(
+    rawContent: string,
+    expectedSnapshot: string,
+    patches: PatchPreviewItem[],
+    issues?: VerifyIssue[],
+  ): Result<{ nextContent: string; appliedCount: number; resolvedIssueLines: number[] }>;
+}
+
+export interface CreateExpandDeps {
+  app: App;
+  settingsStore: ISettingsStore;
+  notesStore: INotesStore;
+  vectorStore: IVectorStore;
+  duplicateStore: IDuplicateStore;
+  llm: ILlmClient;
+  queue: TaskQueue;
+  promptBuilder: PromptBuilderPort;
+  schemaValidator: SchemaValidatorPort;
+  renderer: RendererPort;
+  logger: ILogger;
+  /** 可选：启用自动核查时在写作完成后触发核查任务入队。 */
+  onAutoVerify?: (file: TFile) => Promise<Result<string>>;
+  getEmbeddingProfile?: () => string;
+}
+
+export interface CreateConfirmResult {
+  file: TFile;
+  cruid: string;
+  workflowId: string;
+  writeTaskId: string;
+}
+
+export interface ExpandConfirmItemResult {
+  candidate: ExpandCandidate;
+  result: Result<CreateConfirmResult>;
+}
+
+export interface ReindexSingleResult {
+  indexed: boolean;
+  reused: boolean;
+  skipped: boolean;
+  uid?: string;
+}
+
+export interface ReindexBatchResult {
+  indexed: number;
+  reused: number;
+  skipped: number;
+  failed: Array<{ path: string; code: string; message: string }>;
+}
+
+const FRONTMATTER_REGEX = /^---(?:\r\n|\n|\r)[\s\S]*?(?:\r\n|\n|\r)[ \t]*---[ \t]*(?:(?:\r\n|\n|\r)|$)/;
+
+const HIERARCHICAL_SECTION_TARGETS: Readonly<Record<CRType, ReadonlyArray<{ field: string; targetType: CRType }>>> = {
+  domain: [
+    { field: "sub_domains", targetType: "domain" },
+    { field: "issues", targetType: "issue" },
+  ],
+  issue: [
+    { field: "sub_issues", targetType: "issue" },
+    { field: "theories", targetType: "theory" },
+  ],
+  theory: [
+    { field: "sub_theories", targetType: "theory" },
+    { field: "entities", targetType: "entity" },
+    { field: "mechanisms", targetType: "mechanism" },
+  ],
+  entity: [],
+  mechanism: [],
+};
+
+const MAX_PARENT_SUMMARIES = 2;
+const MAX_PARENT_SUMMARY_CHARS = 550;
+const MAX_SIBLING_NAMES = 60;
+
+function extractRawFrontmatterBlock(raw: string): string {
+  return FRONTMATTER_REGEX.exec(raw)?.[0] ?? "";
+}
+
+function defaultStripForEmbedding(raw: string): string {
+  const withoutFm = raw.replace(FRONTMATTER_REGEX, "");
+  return stripVerifyReport(withoutFm).trim();
+}
+
+function extractSectionText(body: string, headings: string[]): string | undefined {
+  const lines = body.split(/\r?\n/);
+  const wanted = new Set(headings.map((h) => h.trim().toLowerCase()));
+  let capturing = false;
+  let capturedLevel = 0;
+  const out: string[] = [];
+  for (const line of lines) {
+    const match = /^(#{1,6})\s+(.+?)\s*$/.exec(line);
+    if (match) {
+      const level = match[1].length;
+      if (capturing && level <= capturedLevel) break;
+      if (!capturing && wanted.has(match[2].trim().toLowerCase())) {
+        capturing = true;
+        capturedLevel = level;
+        continue;
+      }
+    }
+    if (capturing) out.push(line);
+  }
+  const text = out.join("\n").trim();
+  return text || undefined;
+}
+
+function parseBulletLinkLine(line: string): { target: string; description?: string } | null {
+  const bullet = /^\s*[-*+]\s+(.+)$/.exec(line);
+  if (!bullet) return null;
+  const content = bullet[1].trim();
+  const wikiMatch = /^(\[\[[^\]]+\]\])(.*)$/.exec(content);
+  if (wikiMatch) {
+    const target = extractLinkTarget(wikiMatch[1]);
+    const rest = wikiMatch[2].replace(/^\s*(?:\([^)]*\))?\s*[：:]?\s*/, "").trim();
+    return target ? { target, description: rest || undefined } : null;
+  }
+  const mdMatch = /^(\[[^\]]*\]\([^)]+\))(.*)$/.exec(content);
+  if (mdMatch) {
+    const target = extractLinkTarget(mdMatch[1]);
+    const rest = mdMatch[2].replace(/^\s*(?:\([^)]*\))?\s*[：:]?\s*/, "").trim();
+    return target ? { target, description: rest || undefined } : null;
+  }
+  return null;
+}
+
+function isValidDefinePreview(value: unknown): value is DefinePreview {
+  if (!value || typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  if (typeof record.coreDefinition !== "string") return false;
+  if (!record.candidates || typeof record.candidates !== "object") return false;
+  const candidates = record.candidates as Record<string, unknown>;
+  return CR_TYPES.every((type) => {
+    const c = candidates[type] as DefineCandidate | undefined;
+    return (
+      !!c &&
+      typeof c === "object" &&
+      !!c.name &&
+      typeof c.name.chinese === "string" &&
+      typeof c.name.english === "string" &&
+      typeof c.confidence === "number"
+    );
+  });
+}
+
+export class CreateExpandWorkflow {
+  private readonly deps: CreateExpandDeps;
+  private indexChain: Promise<void> = Promise.resolve();
+  private autoVerifyHandler?: (file: TFile) => Promise<Result<string>>;
+
+  constructor(deps: CreateExpandDeps) {
+    this.deps = deps;
+    this.autoVerifyHandler = deps.onAutoVerify;
+    this.registerExecutors();
+  }
+
+  /** 允许 runtime 在 VerifyCardsWorkflow 创建后回填自动核查回调，避免循环依赖。 */
+  setAutoVerifyHandler(handler: (file: TFile) => Promise<Result<string>>): void {
+    this.autoVerifyHandler = handler;
+  }
+
+  private registerExecutors(): void {
+    const writeStages: WriteTaskStageId[] = ["core", "narrative", "structure", "process", "synthesis"];
+    for (const stageId of writeStages) {
+      this.deps.queue.registerExecutor(stageId, (task, ctx) => this.executeWriteWorkflow(task, ctx));
+    }
+    this.deps.queue.registerExecutor("tag", (task, ctx) => this.executeTagTask(task, ctx));
+  }
+
+  /** Define 独立于 TaskQueue，支持立即 AbortSignal 取消。 */
+  async defineConcept(rawInput: string, signal?: AbortSignal): Promise<Result<DefinePreview>> {
+    const trimmed = rawInput.trim();
+    if (!trimmed) return err("E101_INVALID_INPUT", "请输入需要识别的概念");
+    if (signal?.aborted) return err("E207_PROVIDER_ABORTED", "概念识别已取消");
+
+    const settings = this.deps.settingsStore.getSettings();
+    const resolved = this.deps.llm.resolveTaskConfig(settings, "define");
+    if (!resolved.ok) return resolved;
+
+    const prompt = this.deps.promptBuilder.buildDefine(trimmed);
+    if (!prompt.ok) return prompt;
+
+    const response = await this.deps.llm.chat({
+      providerId: resolved.value.providerId,
+      providerSnapshot: resolved.value.provider,
+      model: resolved.value.model,
+      requestLabel: "define",
+      attemptReason: "initial",
+      messages: [{ role: "user", content: prompt.value }],
+      temperature: resolved.value.temperature,
+      topP: resolved.value.topP,
+      maxTokens: resolved.value.maxTokens,
+      reasoning_effort: resolved.value.reasoningEffort,
+      thinkingLevel: resolved.value.thinkingLevel,
+      thinkingBudget: resolved.value.thinkingBudget,
+      serviceTier: resolved.value.serviceTier,
+      response_format: this.deps.schemaValidator.getSchema("define"),
+      capabilities: resolved.value.capabilities,
+      signal,
+    });
+    if (signal?.aborted) return err("E207_PROVIDER_ABORTED", "概念识别已取消");
+    if (!response.ok) return response;
+
+    const validated = this.deps.schemaValidator.validate<DefinePreview>("define", response.value.content);
+    if (!validated.ok) return validated;
+    const sanitized = sanitizeStructuredValue(validated.value);
+    if (!isValidDefinePreview(sanitized)) {
+      return err("E210_MODEL_OUTPUT_INVALID", "概念识别结果缺少必要字段");
+    }
+    return ok(sanitized);
+  }
+
+  /**
+   * 确认创建概念：
+   * 1) 创建前校验 tag 与 write 模型可用；
+   * 2) 固定 directoryScheme 与 enableAutoVerify 快照；
+   * 3) 创建 seed 笔记（拒绝覆盖）；
+   * 4) 入队写作阶段任务（完成后并行执行 tag + reindex，并按快照决定是否入队 verify）。
+   */
+  async confirmCreate(
+    concept: ConfirmedConcept,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<Result<CreateConfirmResult>> {
+    if (options.signal?.aborted) return err("E207_PROVIDER_ABORTED", "创建已取消");
+    const settings = this.deps.settingsStore.getSettings();
+    const tagModel = this.deps.llm.resolveTaskConfig(settings, "tag");
+    if (!tagModel.ok) {
+      return err("E102_CONFIG_ERROR", `标签任务模型不可用: ${tagModel.error.message}`, tagModel.error.details);
+    }
+    const writeModel = this.deps.llm.resolveTaskConfig(settings, "write");
+    if (!writeModel.ok) {
+      return err("E102_CONFIG_ERROR", `撰写任务模型不可用: ${writeModel.error.message}`, writeModel.error.details);
+    }
+
+    const directorySchemeSnapshot: DirectoryScheme = { ...settings.directoryScheme };
+    const autoVerifySnapshot = settings.enableAutoVerify === true;
+    const stages = getWriteStages(concept.type);
+    if (stages.length === 0) {
+      return err("E101_INVALID_INPUT", `类型 ${concept.type} 没有可用写作阶段`);
+    }
+
+    const created = await this.deps.notesStore.createSeedNote(concept, directorySchemeSnapshot);
+    if (!created.ok) return created;
+
+    const { file, frontmatter } = created.value;
+    const workflowId = `create-${generateUuid()}`;
+    const enqueued = await this.deps.queue.enqueue({
+      workflowId,
+      nodeId: frontmatter.cruid,
+      stageId: stages[0].id as WriteTaskStageId,
+      noteTitle: frontmatter.name,
+      filePath: file.path,
+      conceptType: concept.type,
+      payload: {
+        concept,
+        directoryScheme: directorySchemeSnapshot,
+        enableAutoVerify: autoVerifySnapshot,
+      },
+    });
+    if (!enqueued.ok) return enqueued;
+
+    return ok({
+      file,
+      cruid: frontmatter.cruid,
+      workflowId,
+      writeTaskId: enqueued.value,
+    });
+  }
+
+  /**
+   * 顺序执行某一类型的全部写作阶段（core -> narrative/process -> structure/synthesis），
+   * 完成后置 status="draft"，并并行触发 tag + semantic reindex（以及可选 auto-verify）。
+   */
+  private async executeWriteWorkflow(
+    task: TaskRecord,
+    context: TaskExecutionContext,
+  ): Promise<Result<void>> {
+    const payload = task.payload as {
+      concept?: ConfirmedConcept;
+      directoryScheme?: DirectoryScheme;
+      enableAutoVerify?: boolean;
+    } | undefined;
+    if (!payload?.concept || !task.filePath) {
+      return err("E310_INVALID_STATE", "写作任务缺少概念上下文，请重新创建");
+    }
+
+    const settings = this.deps.settingsStore.getSettings();
+    const resolved = this.deps.llm.resolveTaskConfig(settings, "write");
+    if (!resolved.ok) return resolved;
+
+    const concept = payload.concept;
+    const directoryScheme = payload.directoryScheme ?? { ...settings.directoryScheme };
+    const stages = getWriteStages(concept.type);
+    const file = this.deps.notesStore.getFileByCruid(task.nodeId)
+      ?? this.getTFileByPath(task.filePath);
+    if (!file) return err("E301_FILE_NOT_FOUND", `找不到目标笔记: ${task.filePath}`);
+
+    const vaultContext = await this.buildVaultContext(concept);
+    const continuation: ConversationContinuation = {
+      providerId: resolved.value.providerId,
+      model: resolved.value.model,
+      apiFormat: resolved.value.provider.apiFormat,
+      history: [],
+      responsesOutputHistory: [],
+    };
+    const useContinuation = resolved.value.capabilities.responseContinuation === true;
+
+    let currentBody = "";
+    const existing = await this.deps.notesStore.readNote(file);
+    if (existing.ok) currentBody = existing.value.body;
+
+    let progressAccumulated = "";
+    for (let i = 0; i < stages.length; i++) {
+      if (context.signal.aborted) return err("E207_PROVIDER_ABORTED", "写作任务已取消");
+      const stage = stages[i];
+      context.updateProgress(`${stage.label}（${i + 1}/${stages.length}）`);
+
+      const prompt = this.deps.promptBuilder.buildWriteStage(stage, {
+        concept,
+        directoryScheme,
+        vaultContext: i === 0 ? vaultContext : undefined,
+        existingBody: currentBody || undefined,
+      });
+      if (!prompt.ok) return prompt;
+
+      const messages: ChatMessage[] = [];
+      if (useContinuation && !continuation.previousResponseId && continuation.history?.length) {
+        messages.push(...continuation.history);
+      }
+      messages.push({ role: "user", content: prompt.value });
+
+      progressAccumulated = "";
+      const response = await this.deps.llm.chat({
+        providerId: resolved.value.providerId,
+        providerSnapshot: resolved.value.provider,
+        model: resolved.value.model,
+        requestLabel: `${concept.type}:${stage.id}`,
+        attemptReason: task.attempt > 1 ? "manual-retry" : "initial",
+        messages,
+        temperature: resolved.value.temperature,
+        topP: resolved.value.topP,
+        maxTokens: resolved.value.maxTokens,
+        reasoning_effort: resolved.value.reasoningEffort,
+        thinkingLevel: resolved.value.thinkingLevel,
+        thinkingBudget: resolved.value.thinkingBudget,
+        serviceTier: resolved.value.serviceTier,
+        response_format: this.deps.schemaValidator.getSchema(stage.outputSchemaKey),
+        webSearch: resolved.value.capabilities.nativeWebSearch ? { purpose: "write" } : undefined,
+        previousResponseId: useContinuation ? continuation.previousResponseId : undefined,
+        capabilities: resolved.value.capabilities,
+        signal: context.signal,
+        onProgress: (delta) => {
+          progressAccumulated += delta;
+          context.updateProgress(`${stage.label}（${i + 1}/${stages.length}）· 已接收 ${progressAccumulated.length} 字`);
+        },
+      });
+      if (context.signal.aborted) return err("E207_PROVIDER_ABORTED", "写作任务已取消");
+      if (!response.ok) return response;
+
+      if (useContinuation) {
+        if (response.value.responseId) {
+          continuation.previousResponseId = response.value.responseId;
+        } else {
+          continuation.history?.push({ role: "user", content: prompt.value });
+          continuation.history?.push({ role: "assistant", content: response.value.content });
+        }
+      }
+
+      const validated = this.deps.schemaValidator.validate<Record<string, unknown>>(
+        stage.outputSchemaKey,
+        response.value.content,
+      );
+      if (!validated.ok) return validated;
+      const sanitized = sanitizeStructuredValue(validated.value);
+      const rendered = this.deps.renderer.renderStageFields(
+        concept.type,
+        stage.id as WriteTaskStageId,
+        sanitized,
+        { directoryScheme },
+      );
+
+      // 使用按文件互斥锁渐进写回，保留 frontmatter 与用户已有内容。
+      const release = await context.acquireFileLock(file.path);
+      try {
+        const latest = await this.deps.notesStore.readNote(file);
+        if (!latest.ok) return latest;
+        const mergedBody = this.deps.renderer.mergeStageBody(
+          latest.value.body,
+          concept.type,
+          stage.id as WriteTaskStageId,
+          rendered,
+        );
+        const header = extractRawFrontmatterBlock(latest.value.raw);
+        const nextRaw = this.deps.renderer.renderMarkdown
+          ? this.deps.renderer.renderMarkdown(latest.value.frontmatter, mergedBody, latest.value.raw)
+          : `${header}${header && !header.endsWith("\n") ? "\n" : ""}${mergedBody}`;
+        const writeStatus = await this.deps.notesStore.replaceIfUnchanged(file.path, latest.value.raw, nextRaw);
+        if (writeStatus === "missing") return err("E301_FILE_NOT_FOUND", `找不到目标笔记: ${file.path}`);
+        if (writeStatus === "conflict") return err("E320_TASK_CONFLICT", `写入期间笔记已被外部修改: ${file.path}`);
+        currentBody = mergedBody;
+      } finally {
+        release();
+      }
+    }
+
+    // 最终写作阶段完成后标记 status = "draft"
+    const releaseStatus = await context.acquireFileLock(file.path);
+    try {
+      const fmRes = await this.deps.notesStore.updateFrontmatter(file, (fm) => {
+        if (fm.status === "seed" || !fm.status) {
+          fm.status = "draft";
+        }
+        fm.updated = formatCRTimestamp();
+      });
+      if (!fmRes.ok) return fmRes;
+    } finally {
+      releaseStatus();
+    }
+
+    // 后置并行阶段：tag 与 semantic reindex 同时启动；auto-verify 按确认快照决定。
+    const postTasks: Promise<unknown>[] = [];
+
+    const tagTaskEnqueue = this.deps.queue.enqueue({
+      workflowId: task.workflowId,
+      nodeId: task.nodeId,
+      stageId: "tag",
+      noteTitle: task.noteTitle,
+      filePath: file.path,
+      conceptType: concept.type,
+      payload: {
+        name: formatConceptName(concept.name),
+        type: concept.type,
+        coreDefinition: concept.coreDefinition,
+        body: currentBody,
+      },
+    });
+    postTasks.push(
+      tagTaskEnqueue.then((res) => {
+        if (!res.ok) {
+          this.deps.logger.warn("CreateExpandWorkflow", "入队标签任务失败", {
+            filePath: file.path,
+            error: res.error,
+          });
+        }
+      }),
+    );
+
+    if (this.deps.settingsStore.getSettings().enableSemanticIndexing) {
+      postTasks.push(
+        this.reindexNote(file.path).then((res) => {
+          if (!res.ok) {
+            this.deps.logger.warn("CreateExpandWorkflow", "写作完成后语义索引失败", {
+              filePath: file.path,
+              error: res.error,
+            });
+          }
+        }),
+      );
+    }
+
+    if (payload.enableAutoVerify && this.autoVerifyHandler) {
+      postTasks.push(
+        this.autoVerifyHandler(file).then((res) => {
+          if (!res.ok) {
+            this.deps.logger.warn("CreateExpandWorkflow", "自动核查入队失败", {
+              filePath: file.path,
+              error: res.error,
+            });
+          }
+        }),
+      );
+    }
+
+    await Promise.allSettled(postTasks);
+    return ok(undefined);
+  }
+
+  private async executeTagTask(
+    task: TaskRecord,
+    context: TaskExecutionContext,
+  ): Promise<Result<void>> {
+    if (!task.filePath) return err("E310_INVALID_STATE", "标签任务缺少文件路径");
+    const file = this.deps.notesStore.getFileByCruid(task.nodeId)
+      ?? this.getTFileByPath(task.filePath);
+    if (!file) return err("E301_FILE_NOT_FOUND", `找不到目标笔记: ${task.filePath}`);
+
+    const settings = this.deps.settingsStore.getSettings();
+    const resolved = this.deps.llm.resolveTaskConfig(settings, "tag");
+    if (!resolved.ok) return resolved;
+
+    const payload = task.payload as {
+      name?: string;
+      type?: CRType;
+      coreDefinition?: string;
+      body?: string;
+    } | undefined;
+
+    let noteBody = payload?.body ?? "";
+    let noteName = payload?.name ?? task.noteTitle ?? file.basename;
+    let noteType: CRType = payload?.type ?? task.conceptType ?? "entity";
+    if (!noteBody) {
+      const read = await this.deps.notesStore.readNote(file);
+      if (read.ok) {
+        noteBody = read.value.body;
+        noteName = read.value.frontmatter.name;
+        noteType = read.value.frontmatter.type;
+      }
+    }
+
+    const prompt = this.deps.promptBuilder.buildTag({
+      name: noteName,
+      type: noteType,
+      coreDefinition: payload?.coreDefinition ?? "",
+      body: noteBody,
+    });
+    if (!prompt.ok) return prompt;
+
+    context.updateProgress("正在生成标签与别名");
+    const response = await this.deps.llm.chat({
+      providerId: resolved.value.providerId,
+      providerSnapshot: resolved.value.provider,
+      model: resolved.value.model,
+      requestLabel: "tag",
+      attemptReason: task.attempt > 1 ? "manual-retry" : "initial",
+      messages: [{ role: "user", content: prompt.value }],
+      temperature: resolved.value.temperature,
+      topP: resolved.value.topP,
+      maxTokens: resolved.value.maxTokens,
+      reasoning_effort: resolved.value.reasoningEffort,
+      thinkingLevel: resolved.value.thinkingLevel,
+      thinkingBudget: resolved.value.thinkingBudget,
+      serviceTier: resolved.value.serviceTier,
+      response_format: this.deps.schemaValidator.getSchema("tag"),
+      capabilities: resolved.value.capabilities,
+      signal: context.signal,
+      onProgress: (delta) => context.updateProgress(`生成标签 · 已接收 ${delta.length} 字符`),
+    });
+    if (context.signal.aborted) return err("E207_PROVIDER_ABORTED", "标签任务已取消");
+    if (!response.ok) return response;
+
+    const validated = this.deps.schemaValidator.validate<{ aliases?: string[]; tags?: string[] }>(
+      "tag",
+      response.value.content,
+    );
+    if (!validated.ok) return validated;
+    const sanitized = sanitizeStructuredValue(validated.value);
+    const nextAliases = uniqueStrings(sanitized.aliases);
+    const nextTags = uniqueStrings(sanitized.tags);
+
+    const release = await context.acquireFileLock(file.path);
+    try {
+      const updated = await this.deps.notesStore.updateFrontmatter(file, (fm) => {
+        const curAliases = Array.isArray(fm.aliases) ? fm.aliases.filter((v): v is string => typeof v === "string") : [];
+        const curTags = Array.isArray(fm.tags) ? fm.tags.filter((v): v is string => typeof v === "string") : [];
+        fm.aliases = uniqueStrings([...curAliases, ...nextAliases]);
+        fm.tags = uniqueStrings([...curTags, ...nextTags]);
+        fm.updated = formatCRTimestamp();
+      });
+      if (!updated.ok) return updated;
+    } finally {
+      release();
+    }
+    return ok(undefined);
+  }
+
+  /** 为首阶段写作构造最多 2 篇父节点摘要 + 最多 60 个同类型节点名。 */
+  private async buildVaultContext(concept: ConfirmedConcept): Promise<VaultContextSnapshot> {
+    const parentSummaries: VaultContextSnapshot["parentSummaries"] = [];
+    const parentTargets = concept.parents.slice(0, MAX_PARENT_SUMMARIES);
+    for (const rawParent of parentTargets) {
+      const target = extractLinkTarget(rawParent);
+      if (!target) continue;
+      const parentFile = this.findNoteByTarget(target);
+      if (!parentFile) continue;
+      const read = await this.deps.notesStore.readNote(parentFile);
+      if (!read.ok) continue;
+      const definition = extractSectionText(read.value.body, ["定义"]);
+      const boundary = extractSectionText(read.value.body, ["边界", "边界条件", "局限性"]);
+      const trimmedDef = definition?.slice(0, Math.floor(MAX_PARENT_SUMMARY_CHARS * 0.6));
+      const trimmedBoundary = boundary?.slice(0, Math.floor(MAX_PARENT_SUMMARY_CHARS * 0.4));
+      parentSummaries.push({
+        name: read.value.frontmatter.name || parentFile.basename,
+        definition: trimmedDef,
+        boundary: trimmedBoundary,
+      });
+    }
+
+    const siblingNames = this.deps.notesStore
+      .listKnowledgeFiles(concept.type)
+      .map((entry) => entry.frontmatter.name)
+      .filter(Boolean)
+      .slice(0, MAX_SIBLING_NAMES);
+
+    return { parentSummaries, siblingNames };
+  }
+
+  /**
+   * 构造拓展候选：
+   * - domain / issue / theory：从结构章节解析直属子项，并标注是否已在库中存在；
+   * - entity / mechanism：基于向量相似邻居（可选配合 LLM 抽象建议）。
+   */
+  async buildExpandCandidates(file: TFile): Promise<Result<ExpandCandidate[]>> {
+    const read = await this.deps.notesStore.readNote(file);
+    if (!read.ok) return read;
+    const { frontmatter, body } = read.value;
+    const parentLink = `[[${file.basename}]]`;
+
+    if (frontmatter.type === "domain" || frontmatter.type === "issue" || frontmatter.type === "theory") {
+      return ok(this.parseHierarchicalCandidates(frontmatter.type, body, parentLink));
+    }
+
+    // entity / mechanism：查询相似笔记
+    return this.buildAbstractCandidates(file, frontmatter, body, parentLink);
+  }
+
+  private parseHierarchicalCandidates(
+    type: CRType,
+    body: string,
+    parentLink: string,
+  ): ExpandCandidate[] {
+    const mappings = HIERARCHICAL_SECTION_TARGETS[type];
+    const headingToTarget = new Map<string, CRType>();
+    for (const { field, targetType } of mappings) {
+      const heading = FIELD_HEADINGS[field];
+      if (heading) headingToTarget.set(heading.toLowerCase(), targetType);
+      headingToTarget.set(field.toLowerCase(), targetType);
+    }
+
+    const lines = body.split(/\r?\n/);
+    let activeTargetType: CRType | null = null;
+    let activeLevel = 0;
+    const seen = new Set<string>();
+    const out: ExpandCandidate[] = [];
+
+    for (const line of lines) {
+      const headingMatch = /^(#{1,6})\s+(.+?)\s*$/.exec(line);
+      if (headingMatch) {
+        const level = headingMatch[1].length;
+        if (!activeTargetType || level <= activeLevel) {
+          const key = headingMatch[2].trim().toLowerCase();
+          activeTargetType = headingToTarget.get(key) ?? null;
+          activeLevel = activeTargetType ? level : 0;
+        }
+        continue;
+      }
+      if (!activeTargetType) continue;
+      const parsed = parseBulletLinkLine(line);
+      if (!parsed) continue;
+      const baseName = parsed.target.split("/").pop()?.trim() ?? parsed.target;
+      if (!baseName) continue;
+      const dedupeKey = `${activeTargetType}::${baseName.toLowerCase()}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+
+      const exists = Boolean(this.findNoteByTarget(parsed.target));
+      out.push({
+        name: parseConceptName(baseName),
+        type: activeTargetType,
+        coreDefinition: parsed.description ?? "",
+        source: "hierarchical-expand",
+        parents: [parentLink],
+        exists,
+      });
+    }
+    return out;
+  }
+
+  private async buildAbstractCandidates(
+    file: TFile,
+    frontmatter: CRFrontmatter,
+    body: string,
+    parentLink: string,
+  ): Promise<Result<ExpandCandidate[]>> {
+    const settings = this.deps.settingsStore.getSettings();
+    const embedConfig = this.deps.llm.resolveTaskConfig(settings, "index");
+    if (!embedConfig.ok) return embedConfig;
+
+    const cleanBody = this.safeStripForEmbedding(body);
+    if (!cleanBody) return err("E101_INVALID_INPUT", "当前笔记正文为空，无法执行抽象拓展");
+
+    const embedRes = await this.deps.llm.embed({
+      providerId: embedConfig.value.providerId,
+      providerSnapshot: embedConfig.value.provider,
+      model: embedConfig.value.model,
+      input: cleanBody,
+      dimensions: embedConfig.value.embeddingDimension,
+    });
+    if (!embedRes.ok) return embedRes;
+
+    const searchRes = await this.deps.vectorStore.search(
+      frontmatter.type,
+      embedRes.value.embedding,
+      Math.max(0.3, settings.similarityThreshold - 0.35),
+      frontmatter.cruid,
+    );
+    if (!searchRes.ok) return searchRes;
+
+    const neighbors: Array<{ name: string; path: string; similarity: number }> = [];
+    for (const match of searchRes.value.slice(0, 15)) {
+      const targetFile = this.deps.notesStore.getFileByCruid(match.uid);
+      if (!targetFile) continue;
+      neighbors.push({
+        name: targetFile.basename,
+        path: targetFile.path,
+        similarity: match.similarity,
+      });
+    }
+
+    // 若配置了抽象拓展提示词构建器，则调用 LLM 生成抽象/兄弟建议；否则直接返回相似节点候选。
+    if (this.deps.promptBuilder.buildAbstractExpand && neighbors.length > 0) {
+      const chatConfig = this.deps.llm.resolveTaskConfig(settings, "define");
+      if (chatConfig.ok) {
+        const prompt = this.deps.promptBuilder.buildAbstractExpand({
+          title: frontmatter.name,
+          type: frontmatter.type,
+          body: cleanBody,
+          neighbors,
+        });
+        if (prompt.ok) {
+          const response = await this.deps.llm.chat({
+            providerId: chatConfig.value.providerId,
+            providerSnapshot: chatConfig.value.provider,
+            model: chatConfig.value.model,
+            requestLabel: "abstract-expand",
+            attemptReason: "initial",
+            messages: [{ role: "user", content: prompt.value }],
+            temperature: chatConfig.value.temperature,
+            topP: chatConfig.value.topP,
+            maxTokens: chatConfig.value.maxTokens,
+            capabilities: chatConfig.value.capabilities,
+          });
+          if (response.ok) {
+            const validated = this.deps.schemaValidator.validate<{
+              suggestions?: Array<{ name: string; type?: CRType; coreDefinition?: string }>;
+            }>("abstract-expand", response.value.content);
+            if (validated.ok && Array.isArray(validated.value.suggestions) && validated.value.suggestions.length > 0) {
+              return ok(
+                validated.value.suggestions.map((item) => {
+                  const targetType = item.type && CR_TYPES.includes(item.type) ? item.type : frontmatter.type;
+                  const targetName = sanitizeFileName(item.name);
+                  return {
+                    name: parseConceptName(targetName),
+                    type: targetType,
+                    coreDefinition: item.coreDefinition ?? "",
+                    source: "abstract-expand" as const,
+                    parents: [parentLink],
+                    exists: Boolean(this.findNoteByTarget(targetName)),
+                  };
+                }),
+              );
+            }
+          }
+        }
+      }
+    }
+
+    const candidates: ExpandCandidate[] = neighbors.map((neighbor) => ({
+      name: parseConceptName(neighbor.name),
+      type: frontmatter.type,
+      coreDefinition: `相似节点（相似度 ${neighbor.similarity.toFixed(2)}）`,
+      source: "abstract-expand",
+      parents: [parentLink],
+      exists: true,
+    }));
+    return ok(candidates);
+  }
+
+  /** 批量确认创建拓展候选项：单项失败不影响后续项，返回逐项结果。 */
+  async confirmExpand(candidates: ExpandCandidate[]): Promise<ExpandConfirmItemResult[]> {
+    const results: ExpandConfirmItemResult[] = [];
+    for (const candidate of candidates) {
+      const result = await this.confirmCreate({
+        type: candidate.type,
+        name: candidate.name,
+        coreDefinition: candidate.coreDefinition,
+        source: candidate.source,
+        parents: candidate.parents,
+      });
+      results.push({ candidate, result });
+    }
+    return results;
+  }
+
+  // ============================================================================
+  // 语义索引（串行化防并发冲突 + sourceHash 复用）
+  // ============================================================================
+
+  /** 预检是否可以刷新单篇向量（语义索引关闭时直接通过）。 */
+  canReindex(): Result<void> {
+    const settings = this.deps.settingsStore.getSettings();
+    if (!settings.enableSemanticIndexing) return ok(undefined);
+    const resolved = this.deps.llm.resolveTaskConfig(settings, "index");
+    if (!resolved.ok) {
+      return err("E102_CONFIG_ERROR", `语义索引嵌入模型不可用: ${resolved.error.message}`, resolved.error.details);
+    }
+    if (resolved.value.provider.embeddingApiFormat === "disabled") {
+      return err("E102_CONFIG_ERROR", "当前服务已禁用嵌入接口，无法刷新向量");
+    }
+    return ok(undefined);
+  }
+
+  /** 串行化单篇向量刷新：多篇笔记同时完成时依次执行，绝不报并发冲突。 */
+  reindexNote(filePath: string): Promise<Result<ReindexSingleResult>> {
+    const run = this.indexChain.then(() => this.reindexNoteInternal(filePath));
+    this.indexChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private async reindexNoteInternal(filePath: string): Promise<Result<ReindexSingleResult>> {
+    const settings = this.deps.settingsStore.getSettings();
+    if (!settings.enableSemanticIndexing) {
+      return ok({ indexed: false, reused: false, skipped: true });
+    }
+    const file = this.getTFileByPath(filePath);
+    if (!file) return err("E301_FILE_NOT_FOUND", `找不到笔记文件: ${filePath}`);
+
+    const read = await this.deps.notesStore.readNote(file);
+    if (!read.ok) return read;
+    const { frontmatter, raw } = read.value;
+    if (frontmatter.status !== "draft" && frontmatter.status !== "evergreen") {
+      return ok({ indexed: false, reused: false, skipped: true, uid: frontmatter.cruid });
+    }
+
+    const embedCfg = this.deps.llm.resolveTaskConfig(settings, "index");
+    if (!embedCfg.ok) return embedCfg;
+    if (embedCfg.value.provider.embeddingApiFormat === "disabled") {
+      return err("E102_CONFIG_ERROR", "当前服务已禁用嵌入接口");
+    }
+
+    const semanticText = this.safeStripForEmbedding(raw);
+    if (!semanticText) {
+      return ok({ indexed: false, reused: false, skipped: true, uid: frontmatter.cruid });
+    }
+
+    const sourceHash = sha256Hex(semanticText);
+    const profile = this.computeEmbeddingProfile(embedCfg.value.providerId, embedCfg.value.provider.embeddingApiFormat, embedCfg.value.provider.baseUrl, embedCfg.value.embeddingDimension);
+    const meta = this.deps.vectorStore.getMeta();
+    const compatible =
+      !!meta &&
+      meta.embeddingProfile === profile &&
+      meta.embeddingModel === embedCfg.value.model &&
+      (embedCfg.value.embeddingDimension === undefined || meta.dimensions === embedCfg.value.embeddingDimension);
+
+    if (!compatible) {
+      const reconfigured = await this.deps.vectorStore.reconfigure(
+        profile,
+        embedCfg.value.model,
+        embedCfg.value.embeddingDimension,
+      );
+      if (!reconfigured.ok) return reconfigured;
+    } else if (this.deps.vectorStore.getSourceHash(frontmatter.cruid) === sourceHash) {
+      // 内容哈希与嵌入配置均一致，直接复用已存向量。
+      return ok({ indexed: false, reused: true, skipped: false, uid: frontmatter.cruid });
+    }
+
+    const embedRes = await this.deps.llm.embed({
+      providerId: embedCfg.value.providerId,
+      providerSnapshot: embedCfg.value.provider,
+      model: embedCfg.value.model,
+      input: semanticText,
+      dimensions: embedCfg.value.embeddingDimension,
+    });
+    if (!embedRes.ok) return embedRes;
+
+    const upserted = await this.deps.vectorStore.upsert({
+      uid: frontmatter.cruid,
+      type: frontmatter.type,
+      embedding: embedRes.value.embedding,
+      sourceHash,
+    });
+    if (!upserted.ok) return upserted;
+
+    if (settings.enableDuplicateDetection) {
+      const matches = await this.deps.vectorStore.search(
+        frontmatter.type,
+        embedRes.value.embedding,
+        settings.similarityThreshold,
+        frontmatter.cruid,
+      );
+      if (matches.ok) {
+        await this.deps.duplicateStore.refreshForNode(frontmatter.cruid, frontmatter.type, matches.value);
+      }
+    }
+
+    return ok({ indexed: true, reused: false, skipped: false, uid: frontmatter.cruid });
+  }
+
+  /** 全量重建向量索引（仍复用哈希未变且配置兼容的向量）。 */
+  async rebuildAllVectors(signal?: AbortSignal): Promise<Result<ReindexBatchResult>> {
+    return this.runBatchReindex(false, signal);
+  }
+
+  /** 仅补齐缺失或已失效的向量。 */
+  async backfillMissingVectors(signal?: AbortSignal): Promise<Result<ReindexBatchResult>> {
+    return this.runBatchReindex(true, signal);
+  }
+
+  private async runBatchReindex(onlyMissing: boolean, signal?: AbortSignal): Promise<Result<ReindexBatchResult>> {
+    const ready = this.canReindex();
+    if (!ready.ok) return ready;
+    const files = this.deps.notesStore
+      .listKnowledgeFiles()
+      .filter((item) => item.frontmatter.status === "draft" || item.frontmatter.status === "evergreen");
+
+    const summary: ReindexBatchResult = { indexed: 0, reused: 0, skipped: 0, failed: [] };
+    for (const item of files) {
+      if (signal?.aborted) break;
+      if (onlyMissing && this.deps.vectorStore.getSourceHash(item.cruid)) {
+        summary.reused += 1;
+        continue;
+      }
+      const res = await this.reindexNote(item.file.path);
+      if (!res.ok) {
+        summary.failed.push({ path: item.file.path, code: res.error.code, message: res.error.message });
+      } else if (res.value.indexed) {
+        summary.indexed += 1;
+      } else if (res.value.reused) {
+        summary.reused += 1;
+      } else {
+        summary.skipped += 1;
+      }
+    }
+    return ok(summary);
+  }
+
+  private computeEmbeddingProfile(
+    providerId: string,
+    format: string,
+    baseUrl: string | undefined,
+    dimension: number | undefined,
+  ): string {
+    if (this.deps.getEmbeddingProfile) return this.deps.getEmbeddingProfile();
+    return `${providerId}:${format}:${baseUrl ?? ""}:${dimension ?? "default"}`;
+  }
+
+  private safeStripForEmbedding(raw: string): string {
+    try {
+      return this.deps.renderer.stripForEmbedding(raw).trim();
+    } catch {
+      return defaultStripForEmbedding(raw);
+    }
+  }
+
+  private findNoteByTarget(target: string): TFile | undefined {
+    const normalized = normalizePath(target.replace(/\.md$/i, ""));
+    const exact = this.getTFileByPath(`${normalized}.md`);
+    if (exact) return exact;
+    const base = normalized.split("/").pop()?.toLowerCase();
+    if (!base) return undefined;
+    return this.deps.app.vault.getMarkdownFiles().find(
+      (file) => file.basename.toLowerCase() === base,
+    );
+  }
+
+  private getTFileByPath(filePath: string): TFile | undefined {
+    const found = this.deps.app.vault.getAbstractFileByPath(normalizePath(filePath));
+    return found instanceof TFile ? found : undefined;
+  }
+}

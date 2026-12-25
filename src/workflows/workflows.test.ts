@@ -1,0 +1,1397 @@
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TFile, normalizePath } from "obsidian";
+import type { App, CachedMetadata } from "obsidian";
+import {
+  DEFAULT_MODEL_CAPABILITIES,
+  createDefaultSettings,
+} from "../shared/types";
+import type {
+  CRFrontmatter,
+  CRType,
+  ChatRequest,
+  ChatResponse,
+  ConfirmedConcept,
+  DuplicateMergeDraft,
+  DuplicatePair,
+  EmbedRequest,
+  EmbedResponse,
+  IDuplicateStore,
+  ILlmClient,
+  ILogger,
+  INotesStore,
+  ISettingsStore,
+  IVectorStore,
+  PluginSettings,
+  ResolvedTaskConfig,
+  Result,
+  TaskType,
+  VectorEntry,
+  VectorStoreMeta,
+} from "../shared/types";
+import { VERIFY_END, VERIFY_START, err, ok, sha256Hex } from "../shared/utils";
+import {
+  CreateExpandWorkflow,
+  DuplicateMergeEngine,
+  MERGE_OPERATIONS_RELATIVE_PATH,
+  QUEUE_STATE_RELATIVE_PATH,
+  TaskQueue,
+  VerifyCardsWorkflow,
+  analyzeMergeReview,
+  applyPositionedCitations,
+  computeCardsTargetPath,
+  resolveCardsTaskConfig,
+} from "./index";
+import type { PatchPort, PromptBuilderPort, RendererPort, SchemaValidatorPort } from "./index";
+
+// ============================================================================
+// 测试夹具（内存 Vault + 可控 Mock 服务）
+// ============================================================================
+
+function makeLogger(): ILogger {
+  return {
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+  };
+}
+
+function makeSettingsStore(overrides: Partial<PluginSettings> = {}): ISettingsStore {
+  let current: PluginSettings = {
+    ...createDefaultSettings(),
+    defaultProviderId: "openai",
+    providers: {
+      openai: {
+        apiKey: "test-key",
+        baseUrl: "https://api.example.com/v1",
+        apiFormat: "openai-responses",
+        embeddingApiFormat: "openai-embeddings",
+        defaultChatModel: "gpt-test",
+        defaultEmbedModel: "text-embed-test",
+        enabled: true,
+        capabilities: {
+          ...DEFAULT_MODEL_CAPABILITIES,
+          nativeWebSearch: true,
+          responseContinuation: true,
+        },
+      },
+    },
+    ...overrides,
+  };
+  const listeners = new Set<(s: PluginSettings) => void>();
+  return {
+    getSettings: () => current,
+    loadSettings: async () => ok(current),
+    updateSettings: async (patch) => {
+      current = { ...current, ...patch };
+      for (const l of listeners) l(current);
+      return ok(current);
+    },
+    replaceSettings: async (next) => {
+      current = next;
+      for (const l of listeners) l(current);
+      return ok(current);
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    exportPublicSettings: () => ({}),
+  };
+}
+
+function parseSimpleFrontmatter(raw: string): { frontmatter: CRFrontmatter; body: string } | null {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(raw);
+  if (!match) return null;
+  const yamlText = match[1];
+  const body = match[2];
+  const fm: Record<string, unknown> = {
+    aliases: [],
+    tags: [],
+    parents: [],
+  };
+  let activeListKey: string | null = null;
+  for (const line of yamlText.split(/\r?\n/)) {
+    const listMatch = /^\s+-\s+(.*)$/.exec(line);
+    if (listMatch && activeListKey) {
+      let val = listMatch[1].trim();
+      if ((val.startsWith("\"") && val.endsWith("\"")) || (val.startsWith("'") && val.endsWith("'"))) {
+        try {
+          val = JSON.parse(val);
+        } catch {
+          val = val.slice(1, -1);
+        }
+      }
+      (fm[activeListKey] as string[]).push(val);
+      continue;
+    }
+    const kv = /^([a-zA-Z0-9_]+):\s*(.*)$/.exec(line);
+    if (!kv) {
+      activeListKey = null;
+      continue;
+    }
+    const key = kv[1];
+    const rest = kv[2].trim();
+    if (!rest) {
+      activeListKey = key;
+      fm[key] = [];
+      continue;
+    }
+    activeListKey = null;
+    if (rest === "[]") {
+      fm[key] = [];
+    } else if (rest.startsWith("[") && rest.endsWith("]")) {
+      fm[key] = rest
+        .slice(1, -1)
+        .split(",")
+        .map((s) => s.trim().replace(/^["']|["']$/g, ""))
+        .filter(Boolean);
+    } else if (rest.startsWith("\"") && rest.endsWith("\"")) {
+      try {
+        fm[key] = JSON.parse(rest);
+      } catch {
+        fm[key] = rest.slice(1, -1);
+      }
+    } else {
+      fm[key] = rest;
+    }
+  }
+  if (!fm.cruid || !fm.type) return null;
+  return { frontmatter: fm as unknown as CRFrontmatter, body };
+}
+
+function serializeFrontmatter(fm: Record<string, unknown>, body: string): string {
+  const lines = ["---"];
+  for (const [k, v] of Object.entries(fm)) {
+    if (v === undefined) continue;
+    if (Array.isArray(v)) {
+      if (v.length === 0) lines.push(`${k}: []`);
+      else {
+        lines.push(`${k}:`);
+        for (const item of v) lines.push(`  - ${JSON.stringify(item)}`);
+      }
+    } else if (typeof v === "string") {
+      lines.push(`${k}: ${JSON.stringify(v)}`);
+    } else {
+      lines.push(`${k}: ${String(v)}`);
+    }
+  }
+  lines.push("---", "");
+  return `${lines.join("\n")}${body}`;
+}
+
+function createMemoryVault() {
+  const contents = new Map<string, string>();
+  const files = new Map<string, TFile>();
+  const folders = new Set<string>();
+  const caches = new Map<string, CachedMetadata>();
+  const trashed: string[] = [];
+
+  const getOrCreateFile = (rawPath: string): TFile => {
+    const p = normalizePath(rawPath);
+    let existing = files.get(p);
+    if (!existing) {
+      existing = new TFile();
+      existing.path = p;
+      existing.name = path.posix.basename(p);
+      existing.extension = path.posix.extname(p).replace(/^\./, "");
+      existing.basename = path.posix.basename(p, path.posix.extname(p));
+      files.set(p, existing);
+    }
+    return existing;
+  };
+
+  const setFile = (rawPath: string, content: string, cache?: CachedMetadata): TFile => {
+    const file = getOrCreateFile(rawPath);
+    contents.set(file.path, content);
+    if (cache) caches.set(file.path, cache);
+    return file;
+  };
+
+  const app = {
+    vault: {
+      getAbstractFileByPath: (rawPath: string) => {
+        const p = normalizePath(rawPath);
+        if (files.has(p)) return files.get(p)!;
+        if (folders.has(p)) return { path: p };
+        return null;
+      },
+      getMarkdownFiles: () => [...files.values()].filter((f) => f.extension === "md"),
+      read: async (file: TFile) => {
+        const content = contents.get(file.path);
+        if (content === undefined) throw new Error(`Missing file: ${file.path}`);
+        return content;
+      },
+      cachedRead: async (file: TFile) => {
+        const content = contents.get(file.path);
+        if (content === undefined) throw new Error(`Missing file: ${file.path}`);
+        return content;
+      },
+      create: async (rawPath: string, data: string) => setFile(rawPath, data),
+      createFolder: async (rawPath: string) => {
+        folders.add(normalizePath(rawPath));
+      },
+      process: async (file: TFile, fn: (data: string) => string) => {
+        const cur = contents.get(file.path);
+        if (cur === undefined) throw new Error(`Missing file: ${file.path}`);
+        const next = fn(cur);
+        contents.set(file.path, next);
+        return next;
+      },
+      trash: async (file: TFile) => {
+        trashed.push(file.path);
+        contents.delete(file.path);
+        files.delete(file.path);
+        caches.delete(file.path);
+      },
+    },
+    metadataCache: {
+      getFileCache: (file: TFile) => caches.get(file.path) ?? null,
+    },
+  } as unknown as App;
+
+  const notesStore: INotesStore = {
+    start: () => undefined,
+    dispose: () => undefined,
+    getFileByCruid: (cruid: string) => {
+      for (const [p, raw] of contents) {
+        const parsed = parseSimpleFrontmatter(raw);
+        if (parsed?.frontmatter.cruid === cruid) return files.get(p);
+      }
+      return undefined;
+    },
+    getCruidByPath: (rawPath: string) => {
+      const raw = contents.get(normalizePath(rawPath));
+      return raw ? parseSimpleFrontmatter(raw)?.frontmatter.cruid : undefined;
+    },
+    listKnowledgeFiles: (type?: CRType) => {
+      const out: Array<{ cruid: string; file: TFile; frontmatter: CRFrontmatter }> = [];
+      for (const [p, raw] of contents) {
+        const parsed = parseSimpleFrontmatter(raw);
+        if (!parsed) continue;
+        if (type && parsed.frontmatter.type !== type) continue;
+        const file = files.get(p);
+        if (file) out.push({ cruid: parsed.frontmatter.cruid, file, frontmatter: parsed.frontmatter });
+      }
+      return out;
+    },
+    readFrontmatter: async (file: TFile) => {
+      const raw = contents.get(file.path);
+      if (raw === undefined) return err("E301_FILE_NOT_FOUND", `找不到: ${file.path}`);
+      const parsed = parseSimpleFrontmatter(raw);
+      return parsed ? ok(parsed.frontmatter) : err("E101_INVALID_INPUT", "无效 frontmatter");
+    },
+    readNote: async (file: TFile) => {
+      const raw = contents.get(file.path);
+      if (raw === undefined) return err("E301_FILE_NOT_FOUND", `找不到: ${file.path}`);
+      const parsed = parseSimpleFrontmatter(raw);
+      if (!parsed) return err("E101_INVALID_INPUT", "无效 frontmatter");
+      return ok({ frontmatter: parsed.frontmatter, body: parsed.body, raw });
+    },
+    createSeedNote: async (concept: ConfirmedConcept, scheme) => {
+      const name = concept.name.chinese && concept.name.english
+        ? `${concept.name.chinese} (${concept.name.english})`
+        : concept.name.chinese || concept.name.english;
+      const targetPath = normalizePath(concept.targetPath ?? `${scheme[concept.type]}/${name}.md`);
+      if (contents.has(targetPath)) {
+        return err("E302_FILE_ALREADY_EXISTS", `文件已存在: ${targetPath}`);
+      }
+      const fm: CRFrontmatter = {
+        cruid: `uid-${name.replace(/\s+/g, "-")}`,
+        type: concept.type,
+        name,
+        status: "seed",
+        created: "2026-01-01 00:00:00",
+        updated: "2026-01-01 00:00:00",
+        aliases: [],
+        tags: [],
+        parents: concept.parents,
+      };
+      const file = setFile(targetPath, serializeFrontmatter(fm as unknown as Record<string, unknown>, ""));
+      return ok({ file, frontmatter: fm });
+    },
+    updateFrontmatter: async (file: TFile, updater) => {
+      const raw = contents.get(file.path);
+      if (raw === undefined) return err("E301_FILE_NOT_FOUND", `找不到: ${file.path}`);
+      const parsed = parseSimpleFrontmatter(raw);
+      if (!parsed) return err("E101_INVALID_INPUT", "无效 frontmatter");
+      const fmObj = { ...(parsed.frontmatter as unknown as Record<string, unknown>) };
+      updater(fmObj);
+      contents.set(file.path, serializeFrontmatter(fmObj, parsed.body));
+      return ok(undefined);
+    },
+    replaceIfUnchanged: async (rawPath: string, expectedRaw: string, nextRaw: string) => {
+      const p = normalizePath(rawPath);
+      const cur = contents.get(p);
+      if (cur === undefined) return "missing";
+      if (cur === nextRaw) return "updated";
+      if (cur !== expectedRaw) return "conflict";
+      contents.set(p, nextRaw);
+      return "updated";
+    },
+    writeVerifiedReport: async (file: TFile, reportBlock: string) => {
+      const raw = contents.get(file.path);
+      if (raw === undefined) return err("E301_FILE_NOT_FOUND", `找不到: ${file.path}`);
+      const parsed = parseSimpleFrontmatter(raw);
+      if (!parsed) return err("E101_INVALID_INPUT", "无效 frontmatter");
+      const startIdx = parsed.body.indexOf(VERIFY_START);
+      const wrapped = `${VERIFY_START}\n${reportBlock}\n${VERIFY_END}`;
+      let nextBody: string;
+      if (startIdx >= 0) {
+        const endIdx = parsed.body.indexOf(VERIFY_END, startIdx);
+        nextBody = `${parsed.body.slice(0, startIdx)}${wrapped}${endIdx >= 0 ? parsed.body.slice(endIdx + VERIFY_END.length) : ""}`;
+      } else {
+        nextBody = `${parsed.body.trimEnd()}\n\n${wrapped}\n`;
+      }
+      const fmObj = { ...(parsed.frontmatter as unknown as Record<string, unknown>), status: "evergreen" };
+      contents.set(file.path, serializeFrontmatter(fmObj, nextBody));
+      return ok(undefined);
+    },
+    markEvergreen: async (file: TFile) => {
+      const raw = contents.get(file.path);
+      if (raw === undefined) return err("E301_FILE_NOT_FOUND", `找不到: ${file.path}`);
+      const parsed = parseSimpleFrontmatter(raw);
+      if (!parsed) return err("E101_INVALID_INPUT", "无效 frontmatter");
+      const fmObj = { ...(parsed.frontmatter as unknown as Record<string, unknown>), status: "evergreen" };
+      contents.set(file.path, serializeFrontmatter(fmObj, parsed.body));
+      return ok(undefined);
+    },
+    trashFile: async (file: TFile) => {
+      trashed.push(file.path);
+      contents.delete(file.path);
+      files.delete(file.path);
+      caches.delete(file.path);
+      return ok(undefined);
+    },
+    subscribeChange: () => () => undefined,
+  };
+
+  return { app, notesStore, contents, files, caches, trashed, setFile };
+}
+
+function createMemoryVectorStore(): IVectorStore & { vectors: Map<string, VectorEntry> } {
+  const vectors = new Map<string, VectorEntry>();
+  let meta: VectorStoreMeta | null = null;
+  return {
+    vectors,
+    load: async () => ok(undefined),
+    upsert: async (entry) => {
+      vectors.set(entry.uid, entry);
+      if (!meta) {
+        meta = {
+          version: "2.0.0",
+          embeddingProfile: "openai:openai-embeddings:https://api.example.com/v1:default",
+          embeddingModel: "text-embed-test",
+          dimensions: entry.embedding.length,
+          entries: [],
+        };
+      }
+      meta.entries = [
+        ...meta.entries.filter((e) => e.uid !== entry.uid),
+        { uid: entry.uid, type: entry.type, sourceHash: entry.sourceHash, createdAt: Date.now(), updatedAt: Date.now() },
+      ];
+      return ok(undefined);
+    },
+    delete: async (uid) => {
+      vectors.delete(uid);
+      if (meta) meta.entries = meta.entries.filter((e) => e.uid !== uid);
+      return ok(undefined);
+    },
+    search: async (type, embedding, threshold, excludeUid) => {
+      const results: Array<{ uid: string; similarity: number }> = [];
+      for (const [uid, entry] of vectors) {
+        if (entry.type !== type || uid === excludeUid) continue;
+        // 余弦相似度
+        let dot = 0;
+        let na = 0;
+        let nb = 0;
+        for (let i = 0; i < Math.min(entry.embedding.length, embedding.length); i++) {
+          dot += entry.embedding[i] * embedding[i];
+          na += entry.embedding[i] ** 2;
+          nb += embedding[i] ** 2;
+        }
+        const sim = na && nb ? dot / Math.sqrt(na * nb) : 0;
+        if (sim >= threshold) results.push({ uid, similarity: sim });
+      }
+      results.sort((a, b) => b.similarity - a.similarity);
+      return ok(results);
+    },
+    getMeta: () => meta,
+    getEntryCount: () => vectors.size,
+    getSourceHash: (uid) => vectors.get(uid)?.sourceHash,
+    reconfigure: async (profile, model, dimensions) => {
+      vectors.clear();
+      meta = {
+        version: "2.0.0",
+        embeddingProfile: profile,
+        embeddingModel: model,
+        dimensions: dimensions ?? 0,
+        entries: [],
+      };
+      return ok(undefined);
+    },
+    reset: async () => {
+      vectors.clear();
+      meta = null;
+      return ok(undefined);
+    },
+    dispose: () => undefined,
+  };
+}
+
+function createMemoryDuplicateStore(initialPairs: DuplicatePair[] = []): IDuplicateStore & { pairs: DuplicatePair[] } {
+  let pairs = [...initialPairs];
+  const listeners = new Set<() => void>();
+  return {
+    get pairs() {
+      return pairs;
+    },
+    load: async () => ok(undefined),
+    getPendingPairs: () => pairs.filter((p) => p.status === "pending"),
+    getPair: (pairId) => pairs.find((p) => p.id === pairId),
+    refreshForNode: async () => ok(undefined),
+    dismissPair: async (pairId) => {
+      pairs = pairs.map((p) => (p.id === pairId ? { ...p, status: "dismissed" } : p));
+      for (const l of listeners) l();
+      return ok(undefined);
+    },
+    removePairsByNodeId: async (nodeId) => {
+      const before = pairs.length;
+      pairs = pairs.filter((p) => p.nodeIdA !== nodeId && p.nodeIdB !== nodeId);
+      for (const l of listeners) l();
+      return ok(before - pairs.length);
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
+
+function createMockLlm(
+  settingsStore: ISettingsStore,
+  handlers: {
+    chat?: (req: ChatRequest) => Promise<Result<ChatResponse>>;
+    embed?: (req: EmbedRequest) => Promise<Result<EmbedResponse>>;
+  } = {},
+): ILlmClient {
+  return {
+    chat: async (req) => {
+      if (handlers.chat) return handlers.chat(req);
+      return ok({ content: "{}" });
+    },
+    embed: async (req) => {
+      if (handlers.embed) return handlers.embed(req);
+      return ok({ embedding: [1, 0, 0] });
+    },
+    probe: async () => ({ chat: true, embedding: true }),
+    resolveTaskConfig: (settings, taskType: TaskType): Result<ResolvedTaskConfig> => {
+      const taskCfg = settings.taskModels[taskType];
+      const providerId = taskCfg.providerId || settings.defaultProviderId;
+      const provider = settings.providers[providerId];
+      if (!provider || !provider.enabled || provider.apiFormat === "disabled") {
+        return err("E102_CONFIG_ERROR", `未配置可用服务: ${taskType}`);
+      }
+      const model = taskCfg.model || (taskType === "index" ? provider.defaultEmbedModel : provider.defaultChatModel);
+      if (!model) return err("E102_CONFIG_ERROR", `未配置模型: ${taskType}`);
+      return ok({
+        providerId,
+        model,
+        provider: { ...provider },
+        capabilities: {
+          ...DEFAULT_MODEL_CAPABILITIES,
+          ...(provider.capabilities ?? {}),
+          ...(taskCfg.capabilities ?? {}),
+        },
+      });
+    },
+    dispose: () => undefined,
+  };
+}
+
+function createMockPorts() {
+  const promptBuilder: PromptBuilderPort = {
+    buildDefine: (raw) => ok(`define:${raw}`),
+    buildTag: ({ name }) => ok(`tag:${name}`),
+    buildWriteStage: (stage, ctx) => ok(`write:${stage.id}:${ctx.concept.name.chinese || ctx.concept.name.english}`),
+    buildVerify: ({ title }) => ok(`verify:${title}`),
+    buildVerifyFix: ({ body }) => ok(`verify-fix:${body.slice(0, 20)}`),
+    buildRevise: ({ instruction }) => ok(`revise:${instruction}`),
+    buildCards: ({ title }) => ok(`cards:${title}`),
+    buildMerge: ({ type, sectionOrder }) => ok(`merge:${type}:${sectionOrder.join(",")}`),
+  };
+  const schemaValidator: SchemaValidatorPort = {
+    getSchema: () => undefined,
+    validate: <T>(_: string, rawJson: string): Result<T> => {
+      try {
+        return ok(JSON.parse(rawJson) as T);
+      } catch {
+        return err("E210_MODEL_OUTPUT_INVALID", "JSON 解析失败");
+      }
+    },
+  };
+  const renderer: RendererPort = {
+    renderStageFields: (_type, stageId, data) => `## ${stageId}\n${String(data.text ?? "")}`,
+    mergeStageBody: (existing, _type, _stageId, rendered) =>
+      existing.trim() ? `${existing.trim()}\n\n${rendered}` : rendered,
+    stripForEmbedding: (raw) => raw.replace(/^---[\s\S]*?---\s*/, "").trim(),
+  };
+  const patchPort: PatchPort = {
+    anchorPatches: (_raw, patches) =>
+      patches.map((p) => ({ patch: p, applicable: true, selected: true })),
+    applyPatches: (current, expected, patches) => {
+      if (current !== expected) return err("E320_TASK_CONFLICT", "文件已修改");
+      let next = current;
+      let count = 0;
+      for (const item of patches) {
+        if (!item.selected || !item.applicable) continue;
+        if (next.includes(item.patch.original)) {
+          next = next.replace(item.patch.original, item.patch.replacement);
+          count += 1;
+        }
+      }
+      return ok({ nextContent: next, appliedCount: count, resolvedIssueLines: [] });
+    },
+  };
+  return { promptBuilder, schemaValidator, renderer, patchPort };
+}
+
+// ============================================================================
+// 测试主体
+// ============================================================================
+
+describe("TaskQueue", () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), "cr-workflows-"));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it("loads v1 queue-state.json and converts running tasks to interrupted", async () => {
+    const stateFile = path.join(tmpDir, QUEUE_STATE_RELATIVE_PATH);
+    await mkdir(path.dirname(stateFile), { recursive: true });
+    const v1State = {
+      version: "1.0.0",
+      paused: true,
+      nextQueueOrder: 5,
+      tasks: [
+        {
+          id: "old-running",
+          workflowId: "wf-1",
+          nodeId: "node-1",
+          stageId: "core",
+          state: "running",
+          queueOrder: 2,
+          noteTitle: "测试节点",
+          filePath: "C-知识库/4-实体/测试节点.md",
+          conceptType: "entity",
+          createdAt: 100,
+          updatedAt: 200,
+          startedAt: 150,
+          attempt: 1,
+        },
+        {
+          id: "old-done",
+          workflowId: "wf-2",
+          nodeId: "node-2",
+          stageId: "tag",
+          state: "completed",
+          queueOrder: 1,
+          createdAt: 50,
+          updatedAt: 80,
+          finishedAt: 80,
+          attempt: 1,
+        },
+      ],
+    };
+    await writeFile(stateFile, JSON.stringify(v1State), "utf8");
+
+    const queue = new TaskQueue({
+      pluginDir: tmpDir,
+      settingsStore: makeSettingsStore(),
+      logger: makeLogger(),
+    });
+    const init = await queue.initialize();
+    expect(init.ok).toBe(true);
+
+    const runningTask = queue.getTask("old-running");
+    expect(runningTask?.state).toBe("interrupted");
+    expect(runningTask?.error?.kind).toBe("uncertain");
+    expect(queue.getSnapshot().paused).toBe(true);
+
+    // 必须显式确认才能重试 uncertain/interrupted 任务
+    const denied = await queue.retry("old-running");
+    expect(denied.ok).toBe(false);
+    const allowed = await queue.retry("old-running", { confirmUncertain: true });
+    expect(allowed.ok).toBe(true);
+    expect(queue.getTask("old-running")?.state).toBe("pending");
+    await queue.dispose();
+  });
+
+  it("quarantines corrupt queue-state.json without overwriting it", async () => {
+    const stateFile = path.join(tmpDir, QUEUE_STATE_RELATIVE_PATH);
+    await mkdir(path.dirname(stateFile), { recursive: true });
+    await writeFile(stateFile, "{ broken json", "utf8");
+
+    const queue = new TaskQueue({
+      pluginDir: tmpDir,
+      settingsStore: makeSettingsStore(),
+      logger: makeLogger(),
+    });
+    const init = await queue.initialize();
+    expect(init.ok).toBe(false);
+    expect(queue.getQuarantineReason()).toBe("invalid-json");
+
+    // 拒绝写入新任务，保护原文件不被覆盖
+    const enq = await queue.enqueue({ nodeId: "n1", stageId: "tag" });
+    expect(enq.ok).toBe(false);
+    expect(await readFile(stateFile, "utf8")).toBe("{ broken json");
+    await queue.dispose();
+  });
+
+  it("trims payload and progressText after completion, keeps payload on failed retry", async () => {
+    const queue = new TaskQueue({
+      pluginDir: tmpDir,
+      settingsStore: makeSettingsStore(),
+      logger: makeLogger(),
+      progressThrottleMs: 10,
+    });
+    let failAttempts = 0;
+    queue.registerExecutor("tag", async (task, ctx) => {
+      ctx.updateProgress("streaming...");
+      if (task.nodeId === "fail-once") {
+        failAttempts += 1;
+        if (failAttempts === 1) return err("E204_PROVIDER_ERROR", "临时错误");
+      }
+      return ok(undefined);
+    });
+
+    const idOk = await queue.enqueue({
+      nodeId: "ok-node",
+      stageId: "tag",
+      payload: { secret: "huge-text" },
+    });
+    expect(idOk.ok).toBe(true);
+    await queue.drain();
+    const completed = queue.getTask(idOk.ok ? idOk.value : "");
+    expect(completed?.state).toBe("completed");
+    expect(completed?.payload).toBeUndefined();
+    expect(completed?.progressText).toBeUndefined();
+
+    const idFail = await queue.enqueue({
+      nodeId: "fail-once",
+      stageId: "tag",
+      payload: { keep: "for-retry" },
+    });
+    expect(idFail.ok).toBe(true);
+    await queue.drain();
+    expect(queue.getTask(idFail.ok ? idFail.value : "")?.state).toBe("failed");
+
+    const retriedAll = await queue.retryAllFailed();
+    expect(retriedAll.ok).toBe(true);
+    expect(retriedAll.ok ? retriedAll.value : 0).toBe(1);
+    await queue.drain();
+    expect(queue.getTask(idFail.ok ? idFail.value : "")?.state).toBe("completed");
+    await queue.dispose();
+  });
+
+  it("allows side task to run in parallel with primary write even when concurrency is 1", async () => {
+    const queue = new TaskQueue({
+      pluginDir: tmpDir,
+      settingsStore: makeSettingsStore({ concurrency: 1 }),
+      logger: makeLogger(),
+    });
+    let bothActive = false;
+    let writeRunning = false;
+    let releaseWrite!: () => void;
+    const writeGate = new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+
+    queue.registerExecutor("core", async () => {
+      writeRunning = true;
+      await writeGate;
+      writeRunning = false;
+      return ok(undefined);
+    });
+    queue.registerExecutor("cards", async () => {
+      if (writeRunning) bothActive = true;
+      releaseWrite();
+      return ok(undefined);
+    });
+
+    await queue.enqueue({ nodeId: "a", stageId: "core", filePath: "A.md" });
+    await queue.enqueue({ nodeId: "b", stageId: "cards", filePath: "B.md" });
+    await queue.drain();
+
+    expect(bothActive).toBe(true);
+    await queue.dispose();
+  });
+
+  it("supports pause, resume, and cancel clearing transient payload", async () => {
+    const queue = new TaskQueue({
+      pluginDir: tmpDir,
+      settingsStore: makeSettingsStore(),
+      logger: makeLogger(),
+    });
+    const ran: string[] = [];
+    queue.registerExecutor("tag", async (task) => {
+      ran.push(task.nodeId);
+      return ok(undefined);
+    });
+
+    await queue.pause();
+    const res = await queue.enqueue({ nodeId: "paused-1", stageId: "tag", payload: { x: 1 } });
+    expect(res.ok).toBe(true);
+    expect(ran).toEqual([]);
+
+    const cancelled = await queue.cancel(res.ok ? res.value : "");
+    expect(cancelled.ok).toBe(true);
+    expect(queue.getTask(res.ok ? res.value : "")?.state).toBe("cancelled");
+    expect(queue.getTask(res.ok ? res.value : "")?.payload).toBeUndefined();
+
+    await queue.enqueue({ nodeId: "after-resume", stageId: "tag" });
+    await queue.resume();
+    await queue.drain();
+    expect(ran).toEqual(["after-resume"]);
+    await queue.dispose();
+  });
+});
+
+describe("CreateExpandWorkflow", () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), "cr-create-"));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it("runs seed -> sequential write stages -> draft + parallel tag & index + auto-verify", async () => {
+    const settingsStore = makeSettingsStore({ enableAutoVerify: true, enableSemanticIndexing: true });
+    const vault = createMemoryVault();
+    const vectorStore = createMemoryVectorStore();
+    const duplicateStore = createMemoryDuplicateStore();
+    const queue = new TaskQueue({ pluginDir: tmpDir, settingsStore, logger: makeLogger() });
+    const ports = createMockPorts();
+    const autoVerifyCalls: string[] = [];
+    const callOrder: string[] = [];
+
+    const llm = createMockLlm(settingsStore, {
+      chat: async (req) => {
+        callOrder.push(req.requestLabel ?? "");
+        if (req.requestLabel === "tag") {
+          return ok({ content: JSON.stringify({ aliases: ["测试别名"], tags: ["test/tag"] }) });
+        }
+        return ok({ content: JSON.stringify({ text: `content-for-${req.requestLabel}` }), responseId: `resp-${req.requestLabel}` });
+      },
+      embed: async () => {
+        callOrder.push("embed");
+        return ok({ embedding: [0.5, 0.5, 0] });
+      },
+    });
+
+    const workflow = new CreateExpandWorkflow({
+      app: vault.app,
+      settingsStore,
+      notesStore: vault.notesStore,
+      vectorStore,
+      duplicateStore,
+      llm,
+      queue,
+      ...ports,
+      logger: makeLogger(),
+      onAutoVerify: async (file) => {
+        autoVerifyCalls.push(file.path);
+        return ok("verify-task-id");
+      },
+    });
+
+    const created = await workflow.confirmCreate({
+      type: "entity",
+      name: { chinese: "熵", english: "Entropy" },
+      coreDefinition: "状态不确定性的度量",
+      source: "define",
+      parents: [],
+    });
+    expect(created.ok).toBe(true);
+    await queue.drain();
+
+    const filePath = created.ok ? created.value.file.path : "";
+    const note = await vault.notesStore.readNote(created.ok ? created.value.file : new TFile());
+    expect(note.ok).toBe(true);
+    if (note.ok) {
+      expect(note.value.frontmatter.status).toBe("draft");
+      expect(note.value.frontmatter.aliases).toContain("测试别名");
+      expect(note.value.frontmatter.tags).toContain("test/tag");
+      expect(note.value.body).toContain("## core");
+      expect(note.value.body).toContain("## synthesis");
+    }
+    expect(callOrder).toContain("entity:core");
+    expect(callOrder).toContain("entity:synthesis");
+    expect(callOrder).toContain("tag");
+    expect(callOrder).toContain("embed");
+    expect(autoVerifyCalls).toEqual([filePath]);
+    expect(vectorStore.getEntryCount()).toBe(1);
+
+    // 复用未变更内容的向量（不再调用 embed）
+    const embedCountBefore = callOrder.filter((c) => c === "embed").length;
+    const reindexAgain = await workflow.reindexNote(filePath);
+    expect(reindexAgain.ok).toBe(true);
+    if (reindexAgain.ok) expect(reindexAgain.value.reused).toBe(true);
+    expect(callOrder.filter((c) => c === "embed").length).toBe(embedCountBefore);
+
+    await queue.dispose();
+  });
+
+  it("parses hierarchical expand candidates and marks existing notes", async () => {
+    const settingsStore = makeSettingsStore();
+    const vault = createMemoryVault();
+    const vectorStore = createMemoryVectorStore();
+    const duplicateStore = createMemoryDuplicateStore();
+    const queue = new TaskQueue({ pluginDir: tmpDir, settingsStore, logger: makeLogger() });
+    const ports = createMockPorts();
+
+    const domainFile = vault.setFile(
+      "C-知识库/1-领域/热力学.md",
+      `---\ncruid: "d1"\ntype: domain\nname: "热力学"\nstatus: draft\ncreated: "2026-01-01 00:00:00"\nupdated: "2026-01-01 00:00:00"\naliases: []\ntags: []\nparents: []\n---\n\n## 下属领域\n- [[统计力学]]：从微观出发\n- [[经典热力学]]：宏观现象\n`,
+    );
+    vault.setFile("C-知识库/1-领域/统计力学.md", `---\ncruid: "d2"\ntype: domain\nname: "统计力学"\nstatus: draft\ncreated: "2026-01-01 00:00:00"\nupdated: "2026-01-01 00:00:00"\naliases: []\ntags: []\nparents: []\n---\n`);
+
+    const workflow = new CreateExpandWorkflow({
+      app: vault.app,
+      settingsStore,
+      notesStore: vault.notesStore,
+      vectorStore,
+      duplicateStore,
+      llm: createMockLlm(settingsStore),
+      queue,
+      ...ports,
+      logger: makeLogger(),
+    });
+
+    const candidates = await workflow.buildExpandCandidates(domainFile);
+    expect(candidates.ok).toBe(true);
+    if (candidates.ok) {
+      expect(candidates.value).toHaveLength(2);
+      expect(candidates.value[0].exists).toBe(true);
+      expect(candidates.value[1].exists).toBe(false);
+    }
+
+    // confirmExpand 单项失败不阻塞后续项，并返回逐项结果
+    const batchResults = await workflow.confirmExpand([
+      { name: { chinese: "统计力学", english: "" }, type: "domain", coreDefinition: "已存在", source: "hierarchical-expand", parents: ["[[热力学]]"], exists: true },
+      { name: { chinese: "非平衡热力学", english: "" }, type: "domain", coreDefinition: "新增", source: "hierarchical-expand", parents: ["[[热力学]]"], exists: false },
+    ]);
+    expect(batchResults).toHaveLength(2);
+    expect(batchResults[0].result.ok).toBe(false);
+    expect(batchResults[1].result.ok).toBe(true);
+    await queue.drain();
+    await queue.dispose();
+  });
+
+  it("serializes concurrent reindexNote calls without conflict", async () => {
+    const settingsStore = makeSettingsStore({ enableSemanticIndexing: true });
+    const vault = createMemoryVault();
+    const vectorStore = createMemoryVectorStore();
+    const duplicateStore = createMemoryDuplicateStore();
+    const queue = new TaskQueue({ pluginDir: tmpDir, settingsStore, logger: makeLogger() });
+    const ports = createMockPorts();
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const llm = createMockLlm(settingsStore, {
+      embed: async () => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((r) => setTimeout(r, 15));
+        inFlight -= 1;
+        return ok({ embedding: [1, 0, 0] });
+      },
+    });
+
+    const f1 = vault.setFile("C-知识库/4-实体/A.md", `---\ncruid: "a1"\ntype: entity\nname: "A"\nstatus: draft\ncreated: "2026-01-01 00:00:00"\nupdated: "2026-01-01 00:00:00"\naliases: []\ntags: []\nparents: []\n---\n\n内容A`);
+    const f2 = vault.setFile("C-知识库/4-实体/B.md", `---\ncruid: "b1"\ntype: entity\nname: "B"\nstatus: draft\ncreated: "2026-01-01 00:00:00"\nupdated: "2026-01-01 00:00:00"\naliases: []\ntags: []\nparents: []\n---\n\n内容B`);
+
+    const workflow = new CreateExpandWorkflow({
+      app: vault.app,
+      settingsStore,
+      notesStore: vault.notesStore,
+      vectorStore,
+      duplicateStore,
+      llm,
+      queue,
+      ...ports,
+      logger: makeLogger(),
+    });
+
+    const [r1, r2] = await Promise.all([workflow.reindexNote(f1.path), workflow.reindexNote(f2.path)]);
+    expect(r1.ok).toBe(true);
+    expect(r2.ok).toBe(true);
+    expect(maxInFlight).toBe(1);
+    await queue.dispose();
+  });
+});
+
+describe("VerifyCardsWorkflow", () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), "cr-cards-"));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it("flips note to evergreen immediately on cards enqueue and appends to existing -decks.md", async () => {
+    const settingsStore = makeSettingsStore();
+    const vault = createMemoryVault();
+    const queue = new TaskQueue({ pluginDir: tmpDir, settingsStore, logger: makeLogger() });
+    const ports = createMockPorts();
+
+    let releaseLlm!: () => void;
+    const llmGate = new Promise<void>((resolve) => {
+      releaseLlm = resolve;
+    });
+    const llm = createMockLlm(settingsStore, {
+      chat: async () => {
+        await llmGate;
+        return ok({ content: "Q: 新卡片\nA: 新答案" });
+      },
+    });
+
+    const sourceFile = vault.setFile(
+      "C-知识库/4-实体/测试概念.md",
+      `---\ncruid: "u1"\ntype: entity\nname: "测试概念"\nstatus: draft\ncreated: "2026-01-01 00:00:00"\nupdated: "2026-01-01 00:00:00"\naliases: []\ntags: []\nparents: []\n---\n\n正文内容\n\n${VERIFY_START}\n## 事实核查报告\nold\n${VERIFY_END}\n`,
+    );
+    vault.setFile("D-习题库/4-实体/测试概念-decks.md", "Q: 手工旧卡\nA: 手工保留");
+
+    const svc = new VerifyCardsWorkflow({
+      app: vault.app,
+      settingsStore,
+      notesStore: vault.notesStore,
+      llm,
+      queue,
+      ...ports,
+      logger: makeLogger(),
+    });
+
+    const started = await svc.startCards(sourceFile);
+    expect(started.ok).toBe(true);
+    if (started.ok) expect(started.value.targetPath).toBe("D-习题库/4-实体/测试概念-decks.md");
+
+    // 关键约束：LLM 尚未结束时，源笔记状态已立即变为 evergreen
+    const midRead = await vault.notesStore.readFrontmatter(sourceFile);
+    expect(midRead.ok && midRead.value.status).toBe("evergreen");
+
+    releaseLlm();
+    await queue.drain();
+
+    const deckContent = vault.contents.get("D-习题库/4-实体/测试概念-decks.md") ?? "";
+    expect(deckContent).toContain("Q: 手工旧卡");
+    expect(deckContent).toContain("Q: 新卡片");
+    await queue.dispose();
+  });
+
+  it("does not change note status when cards enqueue fails, and inherits only global default model", async () => {
+    const settingsStore = makeSettingsStore({
+      taskModels: {
+        ...createDefaultSettings().taskModels,
+        write: { providerId: "other-provider", model: "write-special" },
+        cards: { providerId: "", model: "" },
+      },
+    });
+    const resolvedCards = resolveCardsTaskConfig(settingsStore.getSettings(), createMockLlm(settingsStore));
+    expect(resolvedCards.ok).toBe(true);
+    if (resolvedCards.ok) {
+      expect(resolvedCards.value.providerId).toBe("openai");
+      expect(resolvedCards.value.model).toBe("gpt-test");
+    }
+
+    const vault = createMemoryVault();
+    const queue = new TaskQueue({ pluginDir: tmpDir, settingsStore, logger: makeLogger() });
+    const ports = createMockPorts();
+    // 模拟入队失败（隔离队列）
+    const stateFile = path.join(tmpDir, QUEUE_STATE_RELATIVE_PATH);
+    await mkdir(path.dirname(stateFile), { recursive: true });
+    await writeFile(stateFile, "{bad", "utf8");
+    await queue.initialize();
+
+    const sourceFile = vault.setFile(
+      "C-知识库/4-实体/未入队.md",
+      `---\ncruid: "u2"\ntype: entity\nname: "未入队"\nstatus: draft\ncreated: "2026-01-01 00:00:00"\nupdated: "2026-01-01 00:00:00"\naliases: []\ntags: []\nparents: []\n---\n\n正文\n`,
+    );
+
+    const svc = new VerifyCardsWorkflow({
+      app: vault.app,
+      settingsStore,
+      notesStore: vault.notesStore,
+      llm: createMockLlm(settingsStore),
+      queue,
+      ...ports,
+      logger: makeLogger(),
+    });
+
+    const failed = await svc.startCards(sourceFile);
+    expect(failed.ok).toBe(false);
+    const fm = await vault.notesStore.readFrontmatter(sourceFile);
+    expect(fm.ok && fm.value.status).toBe("draft");
+    await queue.dispose();
+  });
+
+  it("forces webSearch and responseContinuation off for revise patches and formats positioned citations", async () => {
+    const settingsStore = makeSettingsStore();
+    const vault = createMemoryVault();
+    const queue = new TaskQueue({ pluginDir: tmpDir, settingsStore, logger: makeLogger() });
+    const ports = createMockPorts();
+    let capturedReq: ChatRequest | undefined;
+    const llm = createMockLlm(settingsStore, {
+      chat: async (req) => {
+        capturedReq = req;
+        return ok({ content: JSON.stringify({ patches: [{ original: "旧句", replacement: "新句", reason: "修正" }] }) });
+      },
+    });
+    const noteFile = vault.setFile(
+      "C-知识库/4-实体/修订.md",
+      `---\ncruid: "u3"\ntype: entity\nname: "修订"\nstatus: draft\ncreated: "2026-01-01 00:00:00"\nupdated: "2026-01-01 00:00:00"\naliases: []\ntags: []\nparents: []\n---\n\n这里是旧句。\n`,
+    );
+    const svc = new VerifyCardsWorkflow({
+      app: vault.app,
+      settingsStore,
+      notesStore: vault.notesStore,
+      llm,
+      queue,
+      ...ports,
+      logger: makeLogger(),
+    });
+
+    const patches = await svc.generateRevisePatches(noteFile, "把旧句改为新句");
+    expect(patches.ok).toBe(true);
+    expect(capturedReq?.capabilities?.nativeWebSearch).toBe(false);
+    expect(capturedReq?.capabilities?.responseContinuation).toBe(false);
+
+    const cited = applyPositionedCitations("核心结论。", [
+      { url: "https://example.com/a", title: "A", endIndex: 4 },
+      { url: "https://example.com/b", title: "B" },
+    ]);
+    expect(cited).toContain("[A](https://example.com/a)");
+    expect(cited).toContain("### 参考来源");
+    expect(cited).toContain("[B](https://example.com/b)");
+    expect(computeCardsTargetPath("C-知识库/1-领域/A.md", "C-知识库", "D-习题库")).toEqual(
+      ok("D-习题库/1-领域/A-decks.md"),
+    );
+    await queue.dispose();
+  });
+});
+
+describe("DuplicateMergeEngine", () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), "cr-merge-"));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it("analyzes merge review coverage for lines, formulas, urls, wikilinks, and numbers", () => {
+    const canonical = "牛顿第二定律表述为 $F = ma$，参见 [[动力学]] 和 https://example.com/newton，实验精度 99.5%。";
+    const redundant = "此处补充一条在合并稿中完全缺失的独立说明文字，长度足够触发二元组覆盖率检查。";
+    const merged = "牛顿第二定律表述为 $F = ma$，参见 [[动力学]]。";
+
+    const report = analyzeMergeReview(canonical, redundant, merged);
+    expect(report.redundant.missingLines).toBeGreaterThanOrEqual(1);
+    expect(report.allMissingFacts).toContain("https://example.com/newton");
+    expect(report.allMissingFacts).toContain("99.5%");
+    expect(report.allMissingFacts).not.toContain("$F = ma$");
+  });
+
+  it("rejects confirmMerge with E321_MERGE_CONTENT_CHANGED when source changed after draft", async () => {
+    const settingsStore = makeSettingsStore();
+    const vault = createMemoryVault();
+    const vectorStore = createMemoryVectorStore();
+    const duplicateStore = createMemoryDuplicateStore([
+      { id: "pair-1", nodeIdA: "c1", nodeIdB: "r1", type: "entity", similarity: 0.9, status: "pending" },
+    ]);
+    const queue = new TaskQueue({ pluginDir: tmpDir, settingsStore, logger: makeLogger() });
+    const ports = createMockPorts();
+
+    const canonicalRaw = `---\ncruid: "c1"\ntype: entity\nname: "主概念"\nstatus: draft\ncreated: "2026-01-01 00:00:00"\nupdated: "2026-01-01 00:00:00"\naliases: []\ntags: []\nparents: []\n---\n\n主内容`;
+    const redundantRaw = `---\ncruid: "r1"\ntype: entity\nname: "旧概念"\nstatus: draft\ncreated: "2026-01-01 00:00:00"\nupdated: "2026-01-01 00:00:00"\naliases: []\ntags: []\nparents: []\n---\n\n旧内容`;
+    const cFile = vault.setFile("C-知识库/4-实体/主概念.md", canonicalRaw);
+    vault.setFile("C-知识库/4-实体/旧概念.md", redundantRaw);
+
+    const engine = new DuplicateMergeEngine({
+      pluginDir: tmpDir,
+      app: vault.app,
+      settingsStore,
+      notesStore: vault.notesStore,
+      vectorStore,
+      duplicateStore,
+      llm: createMockLlm(settingsStore),
+      queue,
+      ...ports,
+      logger: makeLogger(),
+      canReindex: () => ok(undefined),
+      reindexNote: async () => ok({ indexed: true }),
+    });
+
+    const draft: DuplicateMergeDraft = {
+      pairId: "pair-1",
+      canonicalNodeId: "c1",
+      redundantNodeId: "r1",
+      canonicalContentHash: sha256Hex(canonicalRaw),
+      redundantContentHash: sha256Hex(redundantRaw),
+      body: "合并正文",
+      name: "主概念",
+      aliases: [],
+      tags: [],
+      parents: [],
+      sourceUids: ["r1"],
+      conflicts: [],
+    };
+
+    // 草稿生成后外部修改主笔记
+    vault.contents.set(cFile.path, `${canonicalRaw}\n外部追加`);
+    const result = await engine.confirmMerge(draft);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe("E321_MERGE_CONTENT_CHANGED");
+    await queue.dispose();
+  });
+
+  it("rewrites fresh backlinks, renames old labels while preserving custom labels, and reindexes in background", async () => {
+    const settingsStore = makeSettingsStore({ enableSemanticIndexing: true });
+    const vault = createMemoryVault();
+    const vectorStore = createMemoryVectorStore();
+    await vectorStore.upsert({ uid: "r1", type: "entity", embedding: [1, 0, 0], sourceHash: "h1" });
+    const duplicateStore = createMemoryDuplicateStore([
+      { id: "pair-2", nodeIdA: "c1", nodeIdB: "r1", type: "entity", similarity: 0.92, status: "pending" },
+    ]);
+    const queue = new TaskQueue({ pluginDir: tmpDir, settingsStore, logger: makeLogger() });
+    const ports = createMockPorts();
+
+    const canonicalRaw = `---\ncruid: "c1"\ntype: entity\nname: "新名称"\nstatus: draft\ncreated: "2026-01-01 00:00:00"\nupdated: "2026-01-01 00:00:00"\naliases: []\ntags: []\nparents: []\n---\n\n主内容`;
+    const redundantRaw = `---\ncruid: "r1"\ntype: entity\nname: "旧概念"\nstatus: draft\ncreated: "2026-01-01 00:00:00"\nupdated: "2026-01-01 00:00:00"\naliases: []\ntags: []\nparents: []\n---\n\n旧内容`;
+    vault.setFile("C-知识库/4-实体/新名称.md", canonicalRaw);
+    vault.setFile("C-知识库/4-实体/旧概念.md", redundantRaw);
+
+    const refBody = "参照 [[旧概念|旧概念]] 与 [[旧概念|自定义说明]]。";
+    const refHeader = `---\ncruid: "ref1"\ntype: entity\nname: "引用者"\nstatus: draft\ncreated: "2026-01-01 00:00:00"\nupdated: "2026-01-01 00:00:00"\naliases: []\ntags: []\nparents:\n  - "[[旧概念]]"\n---\n\n`;
+    const refRaw = `${refHeader}${refBody}`;
+    const link1 = "[[旧概念|旧概念]]";
+    const link2 = "[[旧概念|自定义说明]]";
+    const off1 = refHeader.length + refBody.indexOf(link1);
+    const off2 = refHeader.length + refBody.indexOf(link2);
+
+    vault.setFile("C-知识库/4-实体/引用者.md", refRaw, {
+      links: [
+        { original: link1, link: "旧概念", displayText: "旧概念", position: { start: { line: 0, col: 0, offset: off1 }, end: { line: 0, col: 0, offset: off1 + link1.length } } },
+        { original: link2, link: "旧概念", displayText: "自定义说明", position: { start: { line: 0, col: 0, offset: off2 }, end: { line: 0, col: 0, offset: off2 + link2.length } } },
+      ],
+      frontmatter: { parents: ["[[旧概念]]"] },
+    } as unknown as CachedMetadata);
+
+    let reindexStarted = false;
+    let releaseReindex!: () => void;
+    const reindexGate = new Promise<void>((resolve) => {
+      releaseReindex = resolve;
+    });
+
+    const engine = new DuplicateMergeEngine({
+      pluginDir: tmpDir,
+      app: vault.app,
+      settingsStore,
+      notesStore: vault.notesStore,
+      vectorStore,
+      duplicateStore,
+      llm: createMockLlm(settingsStore),
+      queue,
+      ...ports,
+      logger: makeLogger(),
+      canReindex: () => ok(undefined),
+      reindexNote: async () => {
+        reindexStarted = true;
+        await reindexGate;
+        return ok({ indexed: true });
+      },
+    });
+
+    const impact = await engine.previewImpact("pair-2", "c1");
+    expect(impact.ok).toBe(true);
+    if (impact.ok) {
+      expect(impact.value.linkedPaths).toEqual(["C-知识库/4-实体/引用者.md"]);
+      expect(impact.value.linkReplacements).toBe(3);
+    }
+
+    const phases: string[] = [];
+    const confirmed = await engine.confirmMerge(
+      {
+        pairId: "pair-2",
+        canonicalNodeId: "c1",
+        redundantNodeId: "r1",
+        canonicalContentHash: sha256Hex(canonicalRaw),
+        redundantContentHash: sha256Hex(redundantRaw),
+        body: "整合后的正文",
+        name: "新名称",
+        aliases: [],
+        tags: [],
+        parents: [],
+        sourceUids: ["r1"],
+        conflicts: [],
+      },
+      (phase) => phases.push(phase),
+    );
+
+    // 关键验证：confirmMerge 不等待 reindex 完成即返回！
+    expect(confirmed.ok).toBe(true);
+    expect(phases).toEqual([
+      "prepared",
+      "canonical-written",
+      "links-repaired",
+      "redundant-trash-pending",
+      "redundant-trashed",
+      "completed",
+    ]);
+    expect(vault.trashed).toEqual(["C-知识库/4-实体/旧概念.md"]);
+    expect(duplicateStore.getPendingPairs()).toHaveLength(0);
+    expect(vectorStore.vectors.has("r1")).toBe(false);
+
+    const updatedRef = vault.contents.get("C-知识库/4-实体/引用者.md") ?? "";
+    expect(updatedRef).toContain("[[C-知识库/4-实体/新名称|新名称]]");
+    expect(updatedRef).toContain("[[C-知识库/4-实体/新名称|自定义说明]]");
+    expect(updatedRef).toContain("\"[[C-知识库/4-实体/新名称]]\"");
+
+    // 确认后台 reindex 被触发并放行
+    await new Promise((r) => setTimeout(r, 10));
+    expect(reindexStarted).toBe(true);
+    releaseReindex();
+
+    // 完成后操作日志不再积压已完成项
+    const persistedOps = JSON.parse(
+      await readFile(path.join(tmpDir, MERGE_OPERATIONS_RELATIVE_PATH), "utf8"),
+    ) as { version: string; operations: unknown[] };
+    expect(persistedOps.version).toBe("1.0.0");
+    expect(persistedOps.operations).toHaveLength(0);
+    await queue.dispose();
+  });
+
+  it("resumes v1 canonical-indexed merge operation and preserves redundant note if modified before trash", async () => {
+    const settingsStore = makeSettingsStore({ enableSemanticIndexing: false });
+    const vault = createMemoryVault();
+    const vectorStore = createMemoryVectorStore();
+    const duplicateStore = createMemoryDuplicateStore([
+      { id: "pair-3", nodeIdA: "c3", nodeIdB: "r3", type: "entity", similarity: 0.91, status: "pending" },
+    ]);
+    const queue = new TaskQueue({ pluginDir: tmpDir, settingsStore, logger: makeLogger() });
+    const ports = createMockPorts();
+
+    const canonicalRaw = `---\ncruid: "c3"\ntype: entity\nname: "主节点"\nstatus: draft\ncreated: "2026-01-01 00:00:00"\nupdated: "2026-01-01 00:00:00"\naliases: []\ntags: []\nparents: []\n---\n\n主内容`;
+    const redundantRaw = `---\ncruid: "r3"\ntype: entity\nname: "冗余节点"\nstatus: draft\ncreated: "2026-01-01 00:00:00"\nupdated: "2026-01-01 00:00:00"\naliases: []\ntags: []\nparents: []\n---\n\n冗余内容`;
+    vault.setFile("C-知识库/4-实体/主节点.md", canonicalRaw);
+    const rFile = vault.setFile("C-知识库/4-实体/冗余节点.md", redundantRaw);
+
+    const opsFile = path.join(tmpDir, MERGE_OPERATIONS_RELATIVE_PATH);
+    await mkdir(path.dirname(opsFile), { recursive: true });
+    await writeFile(
+      opsFile,
+      JSON.stringify({
+        version: "1.0.0",
+        operations: [
+          {
+            id: "pair-3:c3",
+            version: "1.0.0",
+            phase: "canonical-indexed",
+            canonicalTargetContent: canonicalRaw,
+            completedPaths: ["C-知识库/4-实体/主节点.md"],
+            updatedAt: Date.now(),
+            preview: {
+              pairId: "pair-3",
+              type: "entity",
+              similarity: 0.91,
+              canonical: { nodeId: "c3", path: "C-知识库/4-实体/主节点.md", content: canonicalRaw, contentHash: sha256Hex(canonicalRaw), frontmatter: { cruid: "c3", type: "entity", name: "主节点", status: "draft", created: "", updated: "", aliases: [], tags: [], parents: [] } },
+              redundant: { nodeId: "r3", path: "C-知识库/4-实体/冗余节点.md", content: redundantRaw, contentHash: sha256Hex(redundantRaw), frontmatter: { cruid: "r3", type: "entity", name: "冗余节点", status: "draft", created: "", updated: "", aliases: [], tags: [], parents: [] } },
+              draft: { pairId: "pair-3", canonicalNodeId: "c3", redundantNodeId: "r3", canonicalContentHash: sha256Hex(canonicalRaw), redundantContentHash: sha256Hex(redundantRaw), body: "主内容", name: "主节点", aliases: [], tags: [], parents: [], sourceUids: ["r3"], conflicts: [] },
+              linkRepairPlan: { entries: [], replacementCount: 0, skipped: [] },
+            },
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const engine = new DuplicateMergeEngine({
+      pluginDir: tmpDir,
+      app: vault.app,
+      settingsStore,
+      notesStore: vault.notesStore,
+      vectorStore,
+      duplicateStore,
+      llm: createMockLlm(settingsStore),
+      queue,
+      ...ports,
+      logger: makeLogger(),
+      canReindex: () => ok(undefined),
+      reindexNote: async () => ok({ indexed: true }),
+    });
+
+    await engine.initialize();
+    expect(engine.getRecoveryOperations()).toHaveLength(1);
+
+    // 冗余笔记在回收站前被修改 -> 拒绝移入回收站并保留恢复记录
+    vault.contents.set(rFile.path, `${redundantRaw}\n用户新编辑`);
+    const blocked = await engine.resumeMerge("pair-3:c3");
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) expect(blocked.error.code).toBe("E321_MERGE_CONTENT_CHANGED");
+    expect(vault.trashed).toHaveLength(0);
+    expect(engine.getRecoveryOperations()).toHaveLength(1);
+
+    // 还原后恢复完成
+    vault.contents.set(rFile.path, redundantRaw);
+    const resumed = await engine.resumeMerge("pair-3:c3");
+    expect(resumed.ok).toBe(true);
+    expect(vault.trashed).toEqual(["C-知识库/4-实体/冗余节点.md"]);
+    expect(engine.getRecoveryOperations()).toHaveLength(0);
+    await queue.dispose();
+  });
+
+  it("warns without aborting cards task when markEvergreen fails", async () => {
+    const settingsStore = makeSettingsStore();
+    const vault = createMemoryVault();
+    vault.notesStore.markEvergreen = async () => err("E303_STORAGE_ERROR", "只读文件");
+    const queue = new TaskQueue({ pluginDir: tmpDir, settingsStore, logger: makeLogger() });
+    const ports = createMockPorts();
+    const llm = createMockLlm(settingsStore, {
+      chat: async () => ok({ content: "Q: 卡\nA: 答" }),
+    });
+    const sourceFile = vault.setFile(
+      "C-知识库/4-实体/只读.md",
+      `---\ncruid: "ro1"\ntype: entity\nname: "只读"\nstatus: draft\ncreated: "2026-01-01 00:00:00"\nupdated: "2026-01-01 00:00:00"\naliases: []\ntags: []\nparents: []\n---\n\n正文内容\n`,
+    );
+    const svc = new VerifyCardsWorkflow({
+      app: vault.app,
+      settingsStore,
+      notesStore: vault.notesStore,
+      llm,
+      queue,
+      ...ports,
+      logger: makeLogger(),
+    });
+    const res = await svc.startCards(sourceFile);
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.value.warning).toBeTruthy();
+    await queue.drain();
+    expect(vault.contents.get("D-习题库/4-实体/只读-decks.md")).toContain("Q: 卡");
+    await queue.dispose();
+  });
+});
