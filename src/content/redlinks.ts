@@ -5,6 +5,7 @@
 import { normalizePath, type App } from "obsidian";
 import { CR_TYPES } from "../shared/types";
 import type { ConceptName, CRType, DirectoryScheme, RedlinkCandidate } from "../shared/types";
+import { conceptNameKey } from "../shared/utils";
 
 export interface RedlinkScanResult {
   totalCount: number;
@@ -196,10 +197,42 @@ export function scanRedlinksFromMap(input: RedlinkScanMapInput): RedlinkScanResu
     });
   }
 
-  all.sort((a, b) => b.referenceCount - a.referenceCount || (a.targetPath < b.targetPath ? -1 : 1));
+  // 同类型下英文规范名一致（长度 >= 4，避开短缩写误合并）的异译名红链归并到引用次数最多的一条。
+  all.sort(
+    (a, b) =>
+      b.referenceCount - a.referenceCount
+      || Number(b.typeLocked) - Number(a.typeLocked)
+      || (a.targetPath < b.targetPath ? -1 : 1),
+  );
+  const deduped: RedlinkCandidate[] = [];
+  const byEnglishKey = new Map<string, RedlinkCandidate>();
+  for (const item of all) {
+    const parsed = splitStandardName(item.displayName);
+    const enKey = parsed ? conceptNameKey(parsed.english) : "";
+    const groupKey = enKey.length >= 4 ? `${item.inferredType}::${enKey}` : "";
+    const owner = groupKey ? byEnglishKey.get(groupKey) : undefined;
+    if (!owner) {
+      if (groupKey) byEnglishKey.set(groupKey, item);
+      deduped.push(item);
+      continue;
+    }
+    owner.referenceCount += item.referenceCount;
+    const sourceSet = new Set(owner.sources);
+    for (const src of item.sources) {
+      if (!sourceSet.has(src)) {
+        sourceSet.add(src);
+        owner.sources.push(src);
+      }
+    }
+    const variants = owner.variantTargets ?? [];
+    if (!variants.includes(item.targetPath)) variants.push(item.targetPath);
+    owner.variantTargets = variants;
+  }
+
+  deduped.sort((a, b) => b.referenceCount - a.referenceCount || (a.targetPath < b.targetPath ? -1 : 1));
   return {
-    totalCount: all.length,
-    items: all.slice(0, Math.max(0, limit)),
+    totalCount: deduped.length,
+    items: deduped.slice(0, Math.max(0, limit)),
   };
 }
 

@@ -400,8 +400,8 @@ describe("Renderer, LaTeX repair & positioned citations", () => {
     expect(md.indexOf("## 定义")).toBeLessThan(md.indexOf("## 核心问题"));
     expect(md.indexOf("## 核心问题")).toBeLessThan(md.indexOf("## 方法论"));
     expect(md.indexOf("## 方法论")).toBeLessThan(md.indexOf("## 边界"));
-    expect(md.indexOf("## 边界")).toBeLessThan(md.indexOf("## 下属领域"));
-    expect(md.indexOf("## 下属领域")).toBeLessThan(md.indexOf("## 核心议题"));
+    expect(md.indexOf("## 边界")).toBeLessThan(md.indexOf("## 子领域"));
+    expect(md.indexOf("## 子领域")).toBeLessThan(md.indexOf("## 核心议题"));
     expect(md).toContain("### 按研究对象");
     expect(md.match(/^### /gm)).toHaveLength(1);
     expect(md).toContain("[[C-知识库/1-领域/天体物理学 (Astrophysics)|天体物理学 (Astrophysics)]]");
@@ -683,6 +683,30 @@ describe("Redlink scanner", () => {
     expect(res.items.find((i) => i.displayName === "光子 (Photon)")?.inferredType).toBe("entity");
     expect(res.items.some((i) => i.displayName === "diagram.png")).toBe(false);
     expect(res.items.some((i) => i.displayName === "已存在 (Exists)")).toBe(false);
+
+    // 验证同类型同英文名异译名红链归并（短缩写不误合并）
+    const mergedRes = scanRedlinksFromMap({
+      unresolvedLinks: {
+        "A.md": {
+          "C-知识库/2-议题/心灵因果 (Mental Causation)": 2,
+          "C-知识库/2-议题/量子电动力学 (QED)": 1,
+        },
+        "B.md": {
+          "C-知识库/2-议题/心理因果 (Mental Causation)": 1,
+          "C-知识库/2-议题/证毕 (QED)": 1,
+        },
+      },
+      directoryScheme: scheme,
+      fileExists: () => false,
+    });
+    const mental = mergedRes.items.find((i) => i.displayName === "心灵因果 (Mental Causation)");
+    expect(mental).toMatchObject({
+      referenceCount: 3,
+      sources: ["A.md", "B.md"],
+      variantTargets: ["C-知识库/2-议题/心理因果 (Mental Causation).md"],
+    });
+    expect(mergedRes.items.some((i) => i.displayName === "心理因果 (Mental Causation)")).toBe(false);
+    expect(mergedRes.items.filter((i) => i.displayName.endsWith("(QED)"))).toHaveLength(2);
 
     // 验证 scanRedlinks 封装直接读 app.metadataCache.unresolvedLinks
     const { app } = createMemoryVaultApp({}, { "B.md": { "相对论 (Relativity)": 2 } });

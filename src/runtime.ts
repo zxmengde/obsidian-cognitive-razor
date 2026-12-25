@@ -740,17 +740,20 @@ export class PluginRuntime {
             continue;
           }
           const parsedName = parseConceptName(candidate.displayName);
-          // 只是写法不同的红链不新建笔记，把引用处的链接改到已有笔记。
+          const allBrokenTargets = [candidate.targetPath, ...(candidate.variantTargets ?? [])];
+          // 只是写法或译名不同的红链不新建笔记，把引用处的链接改到已有笔记。
           const existing = this.createExpand.findSameNameNote(item.type, parsedName, true);
           if (existing) {
             let changed = 0;
             for (const sourcePath of candidate.sources) {
               const source = this.app.vault.getAbstractFileByPath(sourcePath);
               if (!(source instanceof TFile)) continue;
-              changed += await this.createExpand.repointBrokenLinks(source, candidate.targetPath, {
-                path: existing.file.path,
-                name: existing.name,
-              });
+              for (const brokenTarget of allBrokenTargets) {
+                changed += await this.createExpand.repointBrokenLinks(source, brokenTarget, {
+                  path: existing.file.path,
+                  name: existing.name,
+                });
+              }
             }
             if (changed > 0) {
               succeededIds.push(item.id);
@@ -768,6 +771,17 @@ export class PluginRuntime {
           };
           const res = await this.createExpand.confirmCreate(concept);
           if (res.ok) {
+            // 新建成功后，把合并进来的异译名变体链接也一并改指向新笔记。
+            if (candidate.variantTargets?.length) {
+              const targetInfo = { path: res.value.file.path, name: formatConceptName(parsedName) };
+              for (const sourcePath of candidate.sources) {
+                const source = this.app.vault.getAbstractFileByPath(sourcePath);
+                if (!(source instanceof TFile)) continue;
+                for (const variantTarget of candidate.variantTargets) {
+                  await this.createExpand.repointBrokenLinks(source, variantTarget, targetInfo);
+                }
+              }
+            }
             succeededIds.push(item.id);
           } else {
             failed.push({ id: item.id, message: res.error.message });

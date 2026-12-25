@@ -174,23 +174,26 @@ export interface ReindexBatchResult {
 
 const FRONTMATTER_REGEX = /^---(?:\r\n|\n|\r)[\s\S]*?(?:\r\n|\n|\r)[ \t]*---[ \t]*(?:(?:\r\n|\n|\r)|$)/;
 
-const HIERARCHICAL_SECTION_TARGETS: Readonly<Record<CRType, ReadonlyArray<{ field: string; targetType: CRType }>>> = {
+const HIERARCHICAL_SECTION_TARGETS: Readonly<Record<CRType, ReadonlyArray<{ field: string; targetType: CRType; aliases?: readonly string[] }>>> = {
   domain: [
-    { field: "sub_domains", targetType: "domain" },
-    { field: "issues", targetType: "issue" },
+    { field: "sub_domains", targetType: "domain", aliases: ["子领域", "下属领域"] },
+    { field: "issues", targetType: "issue", aliases: ["核心议题"] },
   ],
   issue: [
-    { field: "sub_issues", targetType: "issue" },
-    { field: "theories", targetType: "theory" },
+    { field: "sub_issues", targetType: "issue", aliases: ["子议题", "下属议题"] },
+    { field: "theories", targetType: "theory", aliases: ["相关理论"] },
   ],
   theory: [
-    { field: "sub_theories", targetType: "theory" },
-    { field: "entities", targetType: "entity" },
-    { field: "mechanisms", targetType: "mechanism" },
+    { field: "sub_theories", targetType: "theory", aliases: ["子理论", "下属理论"] },
+    { field: "entities", targetType: "entity", aliases: ["核心实体"] },
+    { field: "mechanisms", targetType: "mechanism", aliases: ["核心机制", "关键机制"] },
   ],
   entity: [],
   mechanism: [],
 };
+
+/** 跨中文译名仅凭英文名判定同名时的最小规范长度，避免短缩写（如 AI/QED）误撞。 */
+const MIN_ENGLISH_ONLY_KEY_LENGTH = 4;
 
 const MAX_PARENT_SUMMARIES = 2;
 const MAX_PARENT_SUMMARY_CHARS = 550;
@@ -366,7 +369,7 @@ export class CreateExpandWorkflow {
     if (sameName) {
       return err(
         "E302_FILE_ALREADY_EXISTS",
-        `已有同名笔记「${sameName.name}」，没有重复创建。如果确实是另一个概念，请换一个中文名再创建。`,
+        `已有同名笔记「${sameName.name}」，没有重复创建。如果确实是另一个概念，请调整名称以示区分。`,
       );
     }
 
@@ -747,11 +750,25 @@ export class CreateExpandWorkflow {
       });
     }
 
-    const siblingNames = this.deps.notesStore
-      .listKnowledgeFiles(concept.type)
-      .map((entry) => entry.frontmatter.name)
-      .filter(Boolean)
-      .slice(0, MAX_SIBLING_NAMES);
+    const selfName = formatConceptName(concept.name);
+    const parentKeys = new Set(
+      concept.parents
+        .map((p) => extractLinkTarget(p).split("/").pop()?.trim().toLowerCase() ?? "")
+        .filter(Boolean),
+    );
+    const directSiblings: string[] = [];
+    const otherSameType: string[] = [];
+    for (const entry of this.deps.notesStore.listKnowledgeFiles(concept.type)) {
+      const name = entry.frontmatter.name;
+      if (!name || name === selfName) continue;
+      const sharesParent = parentKeys.size > 0 && entry.frontmatter.parents.some((p) => {
+        const key = extractLinkTarget(p).split("/").pop()?.trim().toLowerCase() ?? "";
+        return key !== "" && parentKeys.has(key);
+      });
+      if (sharesParent) directSiblings.push(name);
+      else otherSameType.push(name);
+    }
+    const siblingNames = [...directSiblings, ...otherSameType].slice(0, MAX_SIBLING_NAMES);
 
     return { parentSummaries, siblingNames };
   }
@@ -783,10 +800,11 @@ export class CreateExpandWorkflow {
   ): ExpandCandidate[] {
     const mappings = HIERARCHICAL_SECTION_TARGETS[type];
     const headingToTarget = new Map<string, CRType>();
-    for (const { field, targetType } of mappings) {
+    for (const { field, targetType, aliases } of mappings) {
       const heading = FIELD_HEADINGS[field];
       if (heading) headingToTarget.set(heading.toLowerCase(), targetType);
       headingToTarget.set(field.toLowerCase(), targetType);
+      for (const alias of aliases ?? []) headingToTarget.set(alias.toLowerCase(), targetType);
     }
 
     const lines = body.split(/\r?\n/);
@@ -855,15 +873,19 @@ export class CreateExpandWorkflow {
     };
   }
 
-  /** 把 source 加为 existing 的上级并去掉更上层的；结果没有变化或会成环时返回 undefined。 */
+  /**
+   * 仅当已有笔记尚未设置任何上级时，补上 source 作为上级；
+   * 已有明确上级时不再通过拓展自动覆写或追加，避免平行切面（如基础科学、理论物理学、西方哲学）劫持学科主干归属。
+   */
   private planParents(source: TFile, existing: TFile, current: string[]): string[] | undefined {
+    if (current.length > 0) return undefined;
     const { app, notesStore } = this.deps;
     const sourceId = notesStore.getCruidByPath(source.path);
     const existingId = notesStore.getCruidByPath(existing.path);
     if (!sourceId || !existingId) return undefined;
     if (createAncestorLookup(app, notesStore)(sourceId).has(existingId)) return undefined;
-    const next = dropAncestorParents(app, notesStore, [...current, `[[${source.basename}]]`], existing.path);
-    return next.length === current.length && next.every((parent, i) => parent === current[i]) ? undefined : next;
+    const next = dropAncestorParents(app, notesStore, [`[[${source.basename}]]`], existing.path);
+    return next.length > 0 ? next : undefined;
   }
 
   private async updateExisting(update: ExpandNoteUpdate): Promise<Result<undefined>> {
@@ -1197,8 +1219,10 @@ export class CreateExpandWorkflow {
   }
 
   /**
-   * 查找同类型下名称只是写法不同的已有笔记：中文名一致即同名，缺中文名时比英文名。
-   * strict 要求英文名也与对方的英文名或别名一致，用于没有人工确认的场合。
+   * 查找同类型下名称只是写法或译名不同的已有笔记：
+   * 1) 中文名一致：strict 模式下要求英文名不冲突或命中对方别名；
+   * 2) 中文译名不同（或一方缺中文名）但规范英文名一致（或命中对方别名）：
+   *    两边都有不同中文名时要求英文规范键长度 >= 4，避免短缩写误撞。
    */
   findSameNameNote(type: CRType, name: ConceptName, strict = false): { file: TFile; name: string } | undefined {
     const zh = conceptNameKey(name.chinese);
@@ -1208,12 +1232,24 @@ export class CreateExpandWorkflow {
       const other = parseConceptName(frontmatter.name);
       const otherZh = conceptNameKey(other.chinese);
       const otherEn = conceptNameKey(other.english);
-      const sameEnglish = en !== "" && en === otherEn;
-      if (zh && otherZh ? zh !== otherZh : !sameEnglish) continue;
+      const sameZh = zh !== "" && zh === otherZh;
+      const sameEnDirect = en !== "" && en === otherEn;
+      const sameEnAlias = en !== "" && frontmatter.aliases.some((alias) => conceptNameKey(alias) === en);
       const found = { file, name: frontmatter.name };
-      if (sameEnglish || (!en && !otherEn)) return found;
-      const compatible = !en || !otherEn || frontmatter.aliases.some((alias) => conceptNameKey(alias) === en);
-      if (!strict || compatible) fallback ??= found;
+
+      if (sameZh) {
+        if (sameEnDirect || (!en && !otherEn)) return found;
+        const compatible = !en || !otherEn || sameEnAlias;
+        if (!strict || compatible) fallback ??= found;
+        continue;
+      }
+
+      const bothHaveDiffZh = zh !== "" && otherZh !== "";
+      if (bothHaveDiffZh && en.length < MIN_ENGLISH_ONLY_KEY_LENGTH) continue;
+      if (sameEnDirect) return found;
+      if (sameEnAlias && en.length >= MIN_ENGLISH_ONLY_KEY_LENGTH) {
+        fallback ??= found;
+      }
     }
     return fallback;
   }

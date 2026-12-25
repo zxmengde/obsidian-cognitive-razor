@@ -1594,23 +1594,34 @@ describe("concept identity and hierarchy", () => {
     await queue.dispose();
   });
 
-  it("requires a matching English name or alias when no one confirms the match", () => {
+  it("matches same English name or alias across different Chinese translations, while guarding short acronyms", () => {
     const { settingsStore, add, deps } = setup();
     add(ISSUE_DIR, "issue", "a", "实在论之争 (Realism versus Anti-Realism)", [], "", ["Realism–Anti-Realism Debate"]);
+    add(ISSUE_DIR, "issue", "b", "尤西弗罗困境 (Euthyphro Dilemma)", []);
+    add(ISSUE_DIR, "issue", "c", "道德困境 (Ethical Dilemma)", [], "", ["Moral Dilemma"]);
+    add(ISSUE_DIR, "issue", "d", "量子电动力学 (QED)", []);
     const workflow = new CreateExpandWorkflow({ ...deps, llm: createMockLlm(settingsStore) });
-    const find = (english: string, strict: boolean) =>
-      workflow.findSameNameNote("issue", { chinese: "实在论之争", english }, strict)?.name;
-    expect(find("Realism-Anti-Realism Debate", true)).toBe("实在论之争 (Realism versus Anti-Realism)");
-    expect(find("Another Concept", true)).toBeUndefined();
-    expect(find("Another Concept", false)).toBe("实在论之争 (Realism versus Anti-Realism)");
+    const find = (chinese: string, english: string, strict: boolean) =>
+      workflow.findSameNameNote("issue", { chinese, english }, strict)?.name;
+
+    expect(find("实在论之争", "Realism-Anti-Realism Debate", true)).toBe("实在论之争 (Realism versus Anti-Realism)");
+    expect(find("实在论之争", "Another Concept", true)).toBeUndefined();
+    expect(find("实在论之争", "Another Concept", false)).toBe("实在论之争 (Realism versus Anti-Realism)");
+    // 同英文名异译名（直连与别名）在 strict 与非 strict 下都能命中
+    expect(find("游叙弗伦困境", "Euthyphro Dilemma", true)).toBe("尤西弗罗困境 (Euthyphro Dilemma)");
+    expect(find("游叙弗伦困境", "Euthyphro Dilemma", false)).toBe("尤西弗罗困境 (Euthyphro Dilemma)");
+    expect(find("道德两难", "Moral Dilemma", true)).toBe("道德困境 (Ethical Dilemma)");
+    // 过短缩写（<4 字符）跨不同中文名不误撞
+    expect(find("证毕", "QED", true)).toBeUndefined();
+    expect(find("证毕", "QED", false)).toBeUndefined();
   });
 
-  it("expanding a sub-domain moves existing notes under it and repairs variant links instead of creating", async () => {
+  it("expanding fills empty parents and repairs variant links without overwriting existing parents, and reads both v1/v2 headings", async () => {
     const variant = `[[${ISSUE_DIR}/心身问题 (Mind–Body Problem)|心身问题 (Mind–Body Problem)]]`;
     const { settingsStore, vault, add, metaphysics, queue, deps } = setup(
-      `\n## 核心议题\n- [[${ISSUE_DIR}/共相问题 (Problem of Universals)]]：甲\n- ${variant}：乙\n- [[${ISSUE_DIR}/已归位 (Settled)]]：丙\n`,
+      `\n## 子领域\n- [[${DOMAIN_DIR}/本体论 (Ontology)]]：子领域\n\n## 核心议题\n- [[${ISSUE_DIR}/共相问题 (Problem of Universals)]]：甲\n- ${variant}：乙\n- [[${ISSUE_DIR}/已归位 (Settled)]]：丙\n`,
     );
-    const universals = add(ISSUE_DIR, "issue", "u", "共相问题 (Problem of Universals)", ["[[哲学 (Philosophy)]]"]);
+    const universals = add(ISSUE_DIR, "issue", "u", "共相问题 (Problem of Universals)", []);
     const mindBody = add(ISSUE_DIR, "issue", "a", "心身问题 (Mind-Body Problem)", ["[[心灵哲学 (Philosophy of Mind)]]"]);
     add(ISSUE_DIR, "issue", "s", "已归位 (Settled)", [`[[${DOMAIN_DIR}/形而上学 (Metaphysics)]]`]);
     const workflow = new CreateExpandWorkflow({ ...deps, llm: createMockLlm(settingsStore) });
@@ -1618,22 +1629,25 @@ describe("concept identity and hierarchy", () => {
     const candidates = await workflow.buildExpandCandidates(metaphysics);
     expect(candidates.ok).toBe(true);
     if (!candidates.ok) return;
-    expect(candidates.value.map((c) => [c.exists, c.update?.parents])).toEqual([
-      [true, ["[[形而上学 (Metaphysics)]]"]],
-      [true, ["[[心灵哲学 (Philosophy of Mind)]]", "[[形而上学 (Metaphysics)]]"]],
-      [true, undefined],
+    // 兼容 v1 的「## 子领域」标题，同时保留「## 核心议题」
+    expect(candidates.value.map((c) => [c.name.chinese, c.type, c.exists, c.update?.parents, c.update?.brokenTarget])).toEqual([
+      ["本体论", "domain", false, undefined, undefined],
+      ["共相问题", "issue", true, ["[[形而上学 (Metaphysics)]]"], undefined],
+      ["心身问题", "issue", true, undefined, `${ISSUE_DIR}/心身问题 (Mind–Body Problem)`],
+      ["已归位", "issue", true, undefined, undefined],
     ]);
-    expect(candidates.value[2].update).toBeUndefined();
+    expect(candidates.value[3].update).toBeUndefined();
 
-    const results = await workflow.confirmExpand(candidates.value.slice(0, 2));
+    const results = await workflow.confirmExpand(candidates.value.slice(1, 3));
     expect(results.every((r) => r.result.ok)).toBe(true);
     expect(queue.getSnapshot().tasks).toEqual([]);
     const parentsOf = async (file: TFile) => {
       const read = await vault.notesStore.readFrontmatter(file);
       return read.ok ? read.value.parents : [];
     };
+    // 原本无上级的笔记补上上级；已有上级的笔记保持原上级不被覆写，只修断链
     expect(await parentsOf(universals)).toEqual(["[[形而上学 (Metaphysics)]]"]);
-    expect(await parentsOf(mindBody)).toEqual(["[[心灵哲学 (Philosophy of Mind)]]", "[[形而上学 (Metaphysics)]]"]);
+    expect(await parentsOf(mindBody)).toEqual(["[[心灵哲学 (Philosophy of Mind)]]"]);
     const body = vault.contents.get(metaphysics.path)!;
     expect(body).toContain(`[[${ISSUE_DIR}/心身问题 (Mind-Body Problem)|心身问题 (Mind-Body Problem)]]`);
     expect(body).not.toContain(variant);

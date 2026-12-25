@@ -629,6 +629,8 @@ export interface RedlinkCandidate {
   typeLocked: boolean;
   referenceCount: number;
   sources: string[];
+  /** 同类型下因同英文名异译名合并进来的其他断链目标路径，便于创建/重连时一并修链。 */
+  variantTargets?: string[];
 }
 
 export interface ExpandCandidate {
