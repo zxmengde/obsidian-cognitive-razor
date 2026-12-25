@@ -58,7 +58,8 @@
   background: color-mix(in srgb, var(--color-green) 14%, transparent);
 }
 
-.cr-btn-link {
+/* 加 :not(.clickable-icon) 是为了压过 Obsidian 对普通按钮的底色与内边距规则。 */
+button.cr-btn-link:not(.clickable-icon) {
   background: transparent;
   border: none;
   box-shadow: none;
@@ -73,7 +74,7 @@
   text-decoration: underline;
 }
 
-.cr-btn-link.is-danger {
+button.cr-btn-link.is-danger:not(.clickable-icon) {
   color: var(--text-error);
 }
 
@@ -120,7 +121,9 @@
   background: color-mix(in srgb, var(--color-red) 8%, var(--background-secondary));
 }
 
-.cr-tab {
+button.cr-tab:not(.clickable-icon) {
+  height: auto;
+  box-shadow: none;
   padding: 2px 8px;
   font-size: var(--font-ui-smaller);
   border: 1px solid transparent;
@@ -130,12 +133,12 @@
   cursor: pointer;
 }
 
-.cr-tab:hover {
+button.cr-tab:not(.clickable-icon):hover {
   color: var(--text-normal);
   background: var(--background-modifier-hover);
 }
 
-.cr-tab.is-active {
+button.cr-tab.is-active:not(.clickable-icon) {
   color: var(--text-normal);
   background: var(--background-modifier-hover);
   border-color: var(--background-modifier-border);
@@ -182,7 +185,8 @@
   color: var(--text-normal);
 }
 
-.cr-section-toggle {
+button.cr-section-toggle:not(.clickable-icon) {
+  height: auto;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -374,11 +378,12 @@
   padding-left: 20px;
 }
 
-/* 当前笔记与 2×2 动作网格 */
+/* 当前笔记与动作网格（宽时一行四个，窄时两行） */
 .cr-note-head {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
 }
 
 .cr-note-head__title {
@@ -395,7 +400,7 @@
 
 .cr-action-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
   gap: 6px;
 }
 
@@ -452,6 +457,10 @@
 
 .cr-expand-row.is-exists {
   opacity: 0.65;
+}
+
+.cr-expand-row__update {
+  flex-basis: 100%;
 }
 
 .cr-expand-row__body {
@@ -532,53 +541,49 @@
 }
 
 .cr-queue-list {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
-  gap: 6px;
 }
 
 .cr-task-row {
-  padding: 6px 8px;
-  border-radius: var(--radius-s);
-  background: var(--background-secondary);
-  border: 1px solid var(--background-modifier-border);
+  padding: 4px 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
-.cr-task-row.is-running {
-  border-color: var(--interactive-accent);
-}
-
-.cr-task-row.is-failed,
-.cr-task-row.is-interrupted {
-  border-color: color-mix(in srgb, var(--color-red) 45%, var(--background-modifier-border));
+.cr-task-row + .cr-task-row {
+  border-top: 1px solid var(--background-modifier-border);
 }
 
 .cr-task-row__head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.cr-task-row__title-wrap {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
+  gap: 8px;
 }
 
 .cr-task-row__title {
-  font-weight: 500;
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.cr-task-row.is-running .cr-task-row__title {
+  font-weight: 500;
+}
+
 .cr-task-row__stage {
+  flex: 0 0 auto;
   font-size: var(--font-ui-smaller);
   color: var(--text-muted);
+}
+
+.cr-task-row .cr-badge.is-pending {
+  padding: 0;
+  background: transparent;
 }
 
 .cr-task-row__progress {
@@ -590,9 +595,25 @@
 }
 
 .cr-task-row__actions {
+  flex: 0 0 auto;
   display: flex;
-  gap: 8px;
-  justify-content: flex-end;
+  gap: 4px;
+}
+
+/* 侧栏很窄时名称独占一行，避免只剩几个字。 */
+@container (max-width: 340px) {
+  .cr-task-row__head {
+    flex-wrap: wrap;
+    gap: 0 8px;
+  }
+
+  .cr-task-row__title {
+    flex-basis: 100%;
+  }
+
+  .cr-task-row__actions {
+    margin-left: auto;
+  }
 }
 
 .cr-task-error summary {
@@ -624,23 +645,19 @@
   background: var(--background-secondary);
   border: 1px solid var(--background-modifier-border);
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
 }
 
 .cr-dup-card.is-recovery {
-  border-left: 2px solid var(--text-warning);
-}
-
-.cr-dup-card__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  border-color: var(--text-warning);
 }
 
 .cr-dup-card__names {
-  font-weight: 500;
+  flex: 1 1 180px;
+  min-width: 0;
+  line-height: 1.4;
   word-break: break-word;
 }
 
@@ -650,9 +667,11 @@
 }
 
 .cr-dup-card__actions {
+  flex: 0 0 auto;
   display: flex;
+  align-items: center;
   gap: 6px;
-  justify-content: flex-end;
+  margin-left: auto;
 }
 
 /* ==========================================================================

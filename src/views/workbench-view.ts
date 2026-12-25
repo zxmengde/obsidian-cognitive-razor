@@ -2,7 +2,7 @@
  * Cognitive Razor 原生工作台视图（ItemView）。
  * 专为 280–420px 右侧边栏设计的四段式简洁布局：
  * 1. 新建概念 + 待建红链（无红链时隐藏）
- * 2. 当前笔记（2×2 动作网格 + 互斥拓展/修订面板 + 核查问题）
+ * 2. 当前笔记（动作网格 + 互斥拓展/修订面板 + 核查问题）
  * 3. 任务队列（筛选、暂停/恢复、重试、可折叠错误详情）
  * 4. 相似笔记与恢复记录（为空时单行静默）
  */
@@ -1195,22 +1195,19 @@ export class WorkbenchView extends ItemView {
     row.dataset.taskId = task.id;
 
     const head = row.createDiv({ cls: "cr-task-row__head" });
-    const titleWrap = head.createDiv({ cls: "cr-task-row__title-wrap" });
-    titleWrap.createSpan({ cls: "cr-task-row__title", text: task.noteTitle ?? "未命名笔记" });
-    titleWrap.createSpan({
-      cls: "cr-task-row__stage",
-      text: STAGE_LABELS[task.stageId] ?? task.stageId,
-    });
+    const title = task.noteTitle ?? "未命名笔记";
+    head.createSpan({ cls: "cr-task-row__title", text: title, attr: { title } });
+    const showProgress = Boolean(task.progressText) && task.state === "running";
+    // 写作进行到后续阶段时，进度文字才是当前阶段，不再并列显示起始阶段。
+    if (!showProgress) {
+      head.createSpan({ cls: "cr-task-row__stage", text: STAGE_LABELS[task.stageId] ?? task.stageId });
+    }
     head.createSpan({
       cls: `cr-badge cr-badge--task is-${task.state}`,
       text: TASK_STATE_LABELS[task.state],
     });
 
-    if (task.progressText && task.state === "running") {
-      row.createDiv({ cls: "cr-task-row__progress", text: task.progressText });
-    }
-
-    const actions = row.createDiv({ cls: "cr-task-row__actions" });
+    const actions = head.createDiv({ cls: "cr-task-row__actions" });
     if (task.state === "pending" || task.state === "running") {
       const cancelBtn = actions.createEl("button", {
         cls: "cr-btn-link is-danger",
@@ -1279,6 +1276,10 @@ export class WorkbenchView extends ItemView {
           : "下一步：检查服务配置与笔记状态后再重试。",
       });
     }
+    if (showProgress) {
+      row.createDiv({ cls: "cr-task-row__progress", text: task.progressText });
+    }
+
   }
 
   // ==========================================================================
@@ -1344,21 +1345,23 @@ export class WorkbenchView extends ItemView {
     const card = list.createDiv({ cls: "cr-dup-card" });
     card.dataset.pairId = item.pair.id;
 
-    const head = card.createDiv({ cls: "cr-dup-card__head" });
-    head.createDiv({ cls: "cr-dup-card__names", text: `${item.nameA} / ${item.nameB}` });
-    head.createSpan({
+    const names = card.createDiv({ cls: "cr-dup-card__names" });
+    names.createDiv({ text: item.nameA });
+    names.createDiv({ text: item.nameB });
+
+    const actions = card.createDiv({ cls: "cr-dup-card__actions" });
+    actions.createSpan({
       cls: "cr-badge cr-badge--sim",
       text: `${Math.round(item.pair.similarity * 100)}%`,
     });
 
     if (item.draftStatus) {
-      card.createSpan({
+      actions.createSpan({
         cls: `cr-badge ${item.draftStatus === "ready" ? "cr-badge--ready" : "cr-badge--running"}`,
         text: item.draftStatus === "ready" ? "待审阅" : "生成中",
       });
     }
 
-    const actions = card.createDiv({ cls: "cr-dup-card__actions" });
     // 生成期间没有可审阅的内容，取消入口在任务队列。
     if (item.draftStatus !== "generating") {
       const mergeBtn = actions.createEl("button", {
