@@ -697,6 +697,7 @@ export interface IVectorStore {
   upsert(entry: VectorEntry): Promise<Result<void>>;
   delete(uid: string): Promise<Result<void>>;
   search(type: CRType, embedding: number[] | Float32Array, threshold: number, excludeUid?: string): Promise<Result<Array<{ uid: string; similarity: number }>>>;
+  findAllPairs?(threshold: number): Promise<Result<Array<{ nodeIdA: string; nodeIdB: string; type: CRType; similarity: number }>>>;
   getMeta(): VectorStoreMeta | null;
   getEntryCount(): number;
   getSourceHash(uid: string): string | undefined;
@@ -710,6 +711,7 @@ export interface IDuplicateStore {
   getPendingPairs(): DuplicatePair[];
   getPair(pairId: string): DuplicatePair | undefined;
   refreshForNode(uid: string, type: CRType, matches: Array<{ uid: string; similarity: number }>): Promise<Result<void>>;
+  replaceAllPairs?(matches: Array<{ nodeIdA: string; nodeIdB: string; type: CRType; similarity: number }>): Promise<Result<void>>;
   dismissPair(pairId: string): Promise<Result<void>>;
   removePairsByNodeId(nodeId: string): Promise<Result<number>>;
   subscribe(listener: () => void): () => void;

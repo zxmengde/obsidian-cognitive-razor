@@ -324,6 +324,55 @@ export class VectorStore implements IVectorStore {
     });
   }
 
+  /** 基于本地已存向量计算全部同类型且达到阈值的相似对（零模型调用）。 */
+  async findAllPairs(
+    threshold: number,
+  ): Promise<Result<Array<{ nodeIdA: string; nodeIdB: string; type: CRType; similarity: number }>>> {
+    if (this.disposed) return err("E310_INVALID_STATE", "向量存储已释放");
+    return this.enqueue(async () => {
+      const ready = await this.ensureLoadedWithBuffer();
+      if (!ready.ok) return ready;
+      const meta = this.meta!;
+      const buffer = this.buffer!;
+      const dim = meta.dimensions;
+      if (meta.entries.length < 2 || dim === 0) {
+        this.scheduleIdleRelease();
+        return ok([]);
+      }
+
+      const byType = new Map<CRType, number[]>();
+      for (let i = 0; i < meta.entries.length; i++) {
+        const type = meta.entries[i].type;
+        let list = byType.get(type);
+        if (!list) {
+          list = [];
+          byType.set(type, list);
+        }
+        list.push(i);
+      }
+
+      const pairs: Array<{ nodeIdA: string; nodeIdB: string; type: CRType; similarity: number }> = [];
+      for (const [type, indices] of byType) {
+        for (let a = 0; a < indices.length; a++) {
+          const idxA = indices[a];
+          const vecA = buffer.subarray(idxA * dim, (idxA + 1) * dim);
+          const uidA = meta.entries[idxA].uid;
+          for (let b = a + 1; b < indices.length; b++) {
+            const idxB = indices[b];
+            const similarity = dotProductFloat32(vecA, buffer, idxB * dim);
+            if (similarity >= threshold) {
+              pairs.push({ nodeIdA: uidA, nodeIdB: meta.entries[idxB].uid, type, similarity });
+            }
+          }
+        }
+      }
+
+      pairs.sort((a, b) => b.similarity - a.similarity);
+      this.scheduleIdleRelease();
+      return ok(pairs);
+    });
+  }
+
   async reconfigure(profile: string, model: string, dimensions?: number): Promise<Result<void>> {
     if (this.disposed) return err("E310_INVALID_STATE", "向量存储已释放");
     const nextProfile = profile.trim();

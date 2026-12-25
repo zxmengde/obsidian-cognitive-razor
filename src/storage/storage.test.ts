@@ -16,6 +16,7 @@ import {
   backupAndResetData,
   canonicalPairId,
   createAncestorLookup,
+  createDuplicateHierarchySnapshot,
 } from "./index";
 
 async function makeTempDir(prefix = "cr-storage-test-"): Promise<string> {
@@ -123,8 +124,29 @@ function createMockApp(options?: { withProcessFrontMatter?: boolean; withTrashFi
 
   const metadataCache = {
     getFileCache: (file: TFile) => {
-      const fm = frontmatterCache.get(normalizePath(file.path));
-      return fm ? { frontmatter: fm } : null;
+      const normalized = normalizePath(file.path);
+      const fm = frontmatterCache.get(normalized);
+      const content = files.get(normalized)?.content ?? "";
+      const headings: Array<{ level: number; heading: string; position: { start: { line: number } } }> = [];
+      const links: Array<{ link: string; original: string; position: { start: { line: number } } }> = [];
+      const lines = content.split(/\r?\n/);
+      let inFm = lines[0] === "---";
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (i > 0 && inFm && line.trim() === "---") {
+          inFm = false;
+          continue;
+        }
+        if (inFm) continue;
+        const h = /^(#{1,6})\s+(.+?)\s*$/.exec(line);
+        if (h) headings.push({ level: h[1].length, heading: h[2], position: { start: { line: i } } });
+        for (const m of line.matchAll(/\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g)) {
+          links.push({ link: m[1].trim(), original: m[0], position: { start: { line: i } } });
+        }
+      }
+      return fm || headings.length || links.length
+        ? { ...(fm ? { frontmatter: fm } : {}), ...(headings.length ? { headings } : {}), ...(links.length ? { links } : {}) }
+        : null;
     },
     getFirstLinkpathDest: (linkpath: string) => {
       const clean = linkpath.replace(/\.md$/i, "");
@@ -706,6 +728,84 @@ describe("DuplicateStore", () => {
     expect(removed.ok).toBe(true);
     if (removed.ok) expect(removed.value).toBe(2);
 
+    notes.dispose();
+  });
+
+  it("sorts pending pairs by similarity descending, filters body sub-section hierarchy, and recomputes from local vectors preserving dismissed", async () => {
+    const mock = createMockApp();
+    await mock.app.vault.create(
+      "C-知识库/1-领域/心灵哲学.md",
+      '---\ncruid: "mind"\ntype: domain\nname: "心灵哲学"\nstatus: draft\ncreated: "2026-01-01 00:00:00"\nupdated: "2026-01-01 00:00:00"\naliases: []\ntags: []\nparents: []\n---\n\n## 子领域\n- [[心灵形而上学]]：分支\n',
+    );
+    await mock.app.vault.create(
+      "C-知识库/1-领域/心灵形而上学.md",
+      '---\ncruid: "mind-meta"\ntype: domain\nname: "心灵形而上学"\nstatus: draft\ncreated: "2026-01-01 00:00:00"\nupdated: "2026-01-01 00:00:00"\naliases: []\ntags: []\nparents: []\n---\n',
+    );
+    await mock.app.vault.create(
+      "C-知识库/1-领域/科学还原.md",
+      '---\ncruid: "red"\ntype: domain\nname: "科学还原"\nstatus: draft\ncreated: "2026-01-01 00:00:00"\nupdated: "2026-01-01 00:00:00"\naliases: []\ntags: []\nparents: []\n---\n\n## 边界\n与 [[科学的统一性]] 相邻。\n',
+    );
+    await mock.app.vault.create(
+      "C-知识库/1-领域/科学的统一性.md",
+      '---\ncruid: "uni"\ntype: domain\nname: "科学的统一性"\nstatus: draft\ncreated: "2026-01-01 00:00:00"\nupdated: "2026-01-01 00:00:00"\naliases: []\ntags: []\nparents: []\n---\n',
+    );
+    await mock.app.vault.create(
+      "C-知识库/1-领域/忽略对甲.md",
+      '---\ncruid: "d1"\ntype: domain\nname: "忽略对甲"\nstatus: draft\ncreated: "2026-01-01 00:00:00"\nupdated: "2026-01-01 00:00:00"\naliases: []\ntags: []\nparents: []\n---\n',
+    );
+    await mock.app.vault.create(
+      "C-知识库/1-领域/忽略对乙.md",
+      '---\ncruid: "d2"\ntype: domain\nname: "忽略对乙"\nstatus: draft\ncreated: "2026-01-01 00:00:00"\nupdated: "2026-01-01 00:00:00"\naliases: []\ntags: []\nparents: []\n---\n',
+    );
+
+    const notes = new NotesStore(mock.app);
+    notes.start();
+
+    let threshold = 0.75;
+    const dupStore = new DuplicateStore(tmpDir, {
+      getThreshold: () => threshold,
+      createHierarchySnapshot: createDuplicateHierarchySnapshot(mock.app, notes),
+    });
+    expect((await dupStore.load()).ok).toBe(true);
+
+    // 预置一条已忽略对
+    await dupStore.refreshForNode("d1", "domain", [{ uid: "d2", similarity: 0.92 }]);
+    await dupStore.dismissPair(canonicalPairId("d1", "d2").id);
+
+    // 写入本地向量并全量本地重算
+    const vecStore = new VectorStore(tmpDir, { profile: "p", model: "m", dimensions: 3 });
+    expect((await vecStore.load()).ok).toBe(true);
+    await vecStore.upsert({ uid: "mind", type: "domain", embedding: [1, 0, 0] });
+    await vecStore.upsert({ uid: "mind-meta", type: "domain", embedding: [0.99, 0.14, 0] });
+    await vecStore.upsert({ uid: "red", type: "domain", embedding: [0, 1, 0] });
+    await vecStore.upsert({ uid: "uni", type: "domain", embedding: [0, 0.9, 0.43] });
+    await vecStore.upsert({ uid: "d1", type: "domain", embedding: [0, 0, 1] });
+    await vecStore.upsert({ uid: "d2", type: "domain", embedding: [0, 0.1, 0.99] });
+
+    const allPairs = await vecStore.findAllPairs(0.75);
+    expect(allPairs.ok).toBe(true);
+    if (!allPairs.ok) return;
+    expect((await dupStore.replaceAllPairs(allPairs.value)).ok).toBe(true);
+
+    // 1) 正文「## 子领域」中的 mind -> mind-meta 已被自动过滤
+    // 2) 非结构章节「## 边界」的引用（red -> uni）不会误过滤
+    // 3) 已忽略的 d1--d2 在全量重算后仍保持 dismissed
+    const pending = dupStore.getPendingPairs();
+    expect(pending.map((p) => p.id)).toEqual([canonicalPairId("red", "uni").id]);
+    expect(dupStore.getPair(canonicalPairId("d1", "d2").id)?.status).toBe("dismissed");
+
+    // 验证严格按相似度降序返回
+    await dupStore.replaceAllPairs([
+      { nodeIdA: "red", nodeIdB: "uni", type: "domain", similarity: 0.78 },
+      { nodeIdA: "red", nodeIdB: "d1", type: "domain", similarity: 0.95 },
+      { nodeIdA: "uni", nodeIdB: "d2", type: "domain", similarity: 0.86 },
+    ]);
+    expect(dupStore.getPendingPairs().map((p) => p.similarity)).toEqual([0.95, 0.86, 0.78]);
+
+    threshold = 0.85;
+    expect(dupStore.getPendingPairs().map((p) => p.similarity)).toEqual([0.95, 0.86]);
+
+    vecStore.dispose();
     notes.dispose();
   });
 });

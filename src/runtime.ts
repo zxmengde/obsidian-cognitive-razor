@@ -61,7 +61,7 @@ import {
   SettingsStore,
   VectorStore,
   backupAndResetData,
-  createAncestorLookup,
+  createDuplicateHierarchySnapshot,
 } from "./storage";
 import type {
   ActiveNoteInfo,
@@ -193,6 +193,7 @@ export class PluginRuntime {
   private readonly mergeDraftCache = new Map<string, DuplicateMergePreview>();
   private readonly onResetRequest: () => Promise<Result<BackupResetResult>>;
   private readonly onOpenSettings: () => void;
+  private thresholdRecomputeTimer: ReturnType<typeof setTimeout> | undefined;
   private ready = false;
   private disposed = false;
 
@@ -226,7 +227,7 @@ export class PluginRuntime {
     });
     this.duplicateStore = new DuplicateStore(this.pluginAbsDir, {
       getThreshold: () => settingsStore.getSettings().similarityThreshold,
-      getAncestorIds: createAncestorLookup(app, this.notesStore),
+      createHierarchySnapshot: createDuplicateHierarchySnapshot(app, this.notesStore),
       logger: this.logger,
     });
     this.promptService = new PromptService({ pluginDir: this.pluginAbsDir });
@@ -325,6 +326,8 @@ export class PluginRuntime {
     );
 
     let lastEmbedKey = JSON.stringify(buildEmbeddingProfile(this.settingsStore.getSettings()));
+    let lastThreshold = this.settingsStore.getSettings().similarityThreshold;
+    let lastDupEnabled = this.settingsStore.getSettings().enableDuplicateDetection;
     this.unsubs.push(
       this.settingsStore.subscribe((next) => {
         this.logger.setLevel(next.logLevel);
@@ -333,6 +336,14 @@ export class PluginRuntime {
         if (nextKey !== lastEmbedKey) {
           lastEmbedKey = nextKey;
           void this.vectorStore.reconfigure(info.profile, info.model, info.dimensions);
+        }
+        if (next.similarityThreshold !== lastThreshold || next.enableDuplicateDetection !== lastDupEnabled) {
+          lastThreshold = next.similarityThreshold;
+          lastDupEnabled = next.enableDuplicateDetection;
+          this.duplicateStore.refreshHierarchy();
+          if (next.enableDuplicateDetection) {
+            this.scheduleDuplicateRecompute(next.similarityThreshold);
+          }
         }
       }),
       this.notesStore.subscribeChange(() => {
@@ -378,6 +389,11 @@ export class PluginRuntime {
     this.disposed = true;
     this.ready = false;
 
+    if (this.thresholdRecomputeTimer !== undefined) {
+      clearTimeout(this.thresholdRecomputeTimer);
+      this.thresholdRecomputeTimer = undefined;
+    }
+
     for (const unsub of this.unsubs) {
       try { unsub(); } catch { /* ignore */ }
     }
@@ -394,6 +410,32 @@ export class PluginRuntime {
     this.vectorStore.dispose();
     this.notesStore.dispose();
     await this.logger.dispose();
+  }
+
+  /** 阈值变更时基于本地 vectors.bin 防抖重算全库相似对（不发模型请求）。 */
+  private scheduleDuplicateRecompute(threshold: number): void {
+    if (this.thresholdRecomputeTimer !== undefined) {
+      clearTimeout(this.thresholdRecomputeTimer);
+    }
+    this.thresholdRecomputeTimer = setTimeout(() => {
+      this.thresholdRecomputeTimer = undefined;
+      if (this.disposed) return;
+      void this.recomputeDuplicatesFromVectors(threshold);
+    }, 250);
+  }
+
+  async recomputeDuplicatesFromVectors(threshold = this.settingsStore.getSettings().similarityThreshold): Promise<Result<number>> {
+    const found = await this.vectorStore.findAllPairs(threshold);
+    if (!found.ok) {
+      this.logger.warn("PluginRuntime", `本地重算相似对失败: ${found.error.message}`);
+      return found;
+    }
+    const saved = await this.duplicateStore.replaceAllPairs(found.value);
+    if (!saved.ok) {
+      this.logger.warn("PluginRuntime", `保存重算相似对失败: ${saved.error.message}`);
+      return saved;
+    }
+    return ok(found.value.length);
   }
 
   private async loadMergeDraftCache(): Promise<void> {

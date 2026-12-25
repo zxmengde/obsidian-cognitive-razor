@@ -21,6 +21,14 @@ import type {
 import { err, extractLinkTarget, ok } from "../shared/utils";
 
 const CR_TYPE_SET: ReadonlySet<string> = new Set(CR_TYPES);
+const SUB_SECTION_HEADINGS: ReadonlySet<string> = new Set([
+  "子领域",
+  "下属领域",
+  "子议题",
+  "下属议题",
+  "子理论",
+  "下属理论",
+]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -60,6 +68,98 @@ export function createAncestorLookup(
       }
     }
     return ancestors;
+  };
+}
+
+/**
+ * 为查重过滤构造一次性的完整上下级快照（纯内存读取 metadataCache，零磁盘 I/O）：
+ * 同时沿 frontmatter `parents` 与正文同类型结构子章节（`## 子领域`/`## 子议题`/`## 子理论` 等）建立父子边，
+ * 既保持 frontmatter `parents` 轻量，又避免已明确互为上下级的概念被误报为重复笔记。
+ */
+export function createDuplicateHierarchySnapshot(
+  app: App,
+  notes: Pick<INotesStore, "getFileByCruid" | "getCruidByPath" | "listKnowledgeFiles">,
+): () => (nodeId: string) => ReadonlySet<string> {
+  return () => {
+    const directParents = new Map<string, Set<string>>();
+    const addEdge = (childId: string, parentId: string): void => {
+      if (!childId || !parentId || childId === parentId) return;
+      let set = directParents.get(childId);
+      if (!set) {
+        set = new Set();
+        directParents.set(childId, set);
+      }
+      set.add(parentId);
+    };
+
+    for (const { cruid, file } of notes.listKnowledgeFiles()) {
+      const cache = app.metadataCache?.getFileCache?.(file);
+      if (!cache) continue;
+
+      // 1) frontmatter parents：parentId -> cruid
+      const parents: unknown = cache.frontmatter?.parents;
+      if (parents) {
+        const list = Array.isArray(parents) ? parents : [parents];
+        for (const rawParent of list) {
+          if (typeof rawParent !== "string" || !rawParent.trim()) continue;
+          const target = extractLinkTarget(rawParent);
+          if (!target) continue;
+          const parentFile = app.metadataCache?.getFirstLinkpathDest?.(target, file.path);
+          const parentId = parentFile ? notes.getCruidByPath(parentFile.path) : undefined;
+          if (parentId) addEdge(cruid, parentId);
+        }
+      }
+
+      // 2) 正文结构子章节（子领域/子议题/子理论）：cruid -> targetId
+      const headings = cache.headings;
+      const links = cache.links;
+      if (!headings?.length || !links?.length) continue;
+
+      const sortedHeadings = [...headings].sort((a, b) => a.position.start.line - b.position.start.line);
+      const ranges: Array<{ start: number; end: number }> = [];
+      for (let i = 0; i < sortedHeadings.length; i++) {
+        const h = sortedHeadings[i];
+        if (h.level !== 2 || !SUB_SECTION_HEADINGS.has(h.heading.trim())) continue;
+        let end = Number.POSITIVE_INFINITY;
+        for (let j = i + 1; j < sortedHeadings.length; j++) {
+          if (sortedHeadings[j].level <= 2) {
+            end = sortedHeadings[j].position.start.line;
+            break;
+          }
+        }
+        ranges.push({ start: h.position.start.line, end });
+      }
+      if (ranges.length === 0) continue;
+
+      for (const link of links) {
+        const line = link.position?.start?.line;
+        if (typeof line !== "number") continue;
+        if (!ranges.some((r) => line > r.start && line < r.end)) continue;
+        const targetFile = app.metadataCache?.getFirstLinkpathDest?.(link.link, file.path);
+        const targetId = targetFile ? notes.getCruidByPath(targetFile.path) : undefined;
+        if (targetId) addEdge(targetId, cruid);
+      }
+    }
+
+    const cacheByNode = new Map<string, ReadonlySet<string>>();
+    return (nodeId: string): ReadonlySet<string> => {
+      const cached = cacheByNode.get(nodeId);
+      if (cached) return cached;
+      const ancestors = new Set<string>();
+      const stack = [nodeId];
+      while (stack.length > 0) {
+        const current = stack.pop()!;
+        const parents = directParents.get(current);
+        if (!parents) continue;
+        for (const parentId of parents) {
+          if (parentId === nodeId || ancestors.has(parentId)) continue;
+          ancestors.add(parentId);
+          stack.push(parentId);
+        }
+      }
+      cacheByNode.set(nodeId, ancestors);
+      return ancestors;
+    };
   };
 }
 
@@ -132,6 +232,7 @@ async function atomicWriteJson(filePath: string, data: DuplicatePairsStore): Pro
 export interface DuplicateStoreOptions {
   getThreshold?: () => number;
   getAncestorIds?: (nodeId: string) => ReadonlySet<string>;
+  createHierarchySnapshot?: () => (nodeId: string) => ReadonlySet<string>;
   logger?: ILogger;
 }
 
@@ -139,6 +240,7 @@ export class DuplicateStore implements IDuplicateStore {
   private readonly storePath: string;
   private readonly getThreshold: () => number;
   private readonly getAncestorIds: (nodeId: string) => ReadonlySet<string>;
+  private readonly createHierarchySnapshot?: () => (nodeId: string) => ReadonlySet<string>;
   private readonly logger?: ILogger;
   private readonly listeners = new Set<() => void>();
 
@@ -150,6 +252,7 @@ export class DuplicateStore implements IDuplicateStore {
     this.storePath = path.join(pluginDir, "data", "duplicate-pairs.json");
     this.getThreshold = options.getThreshold ?? (() => 0.85);
     this.getAncestorIds = options.getAncestorIds ?? (() => new Set());
+    this.createHierarchySnapshot = options.createHierarchySnapshot;
     this.logger = options.logger;
   }
 
@@ -188,19 +291,25 @@ export class DuplicateStore implements IDuplicateStore {
 
   getPendingPairs(): DuplicatePair[] {
     const threshold = this.getThreshold();
-    const ancestorCache = new Map<string, ReadonlySet<string>>();
-    const ancestorsOf = (nodeId: string): ReadonlySet<string> => {
-      let set = ancestorCache.get(nodeId);
-      if (!set) {
-        set = this.getAncestorIds(nodeId);
-        ancestorCache.set(nodeId, set);
-      }
-      return set;
-    };
+    let ancestorsOf: (nodeId: string) => ReadonlySet<string>;
+    if (this.createHierarchySnapshot) {
+      ancestorsOf = this.createHierarchySnapshot();
+    } else {
+      const ancestorCache = new Map<string, ReadonlySet<string>>();
+      ancestorsOf = (nodeId: string): ReadonlySet<string> => {
+        let set = ancestorCache.get(nodeId);
+        if (!set) {
+          set = this.getAncestorIds(nodeId);
+          ancestorCache.set(nodeId, set);
+        }
+        return set;
+      };
+    }
 
     return this.store.pairs
       .filter((pair) => pair.status === "pending" && pair.similarity >= threshold)
       .filter((pair) => !ancestorsOf(pair.nodeIdA).has(pair.nodeIdB) && !ancestorsOf(pair.nodeIdB).has(pair.nodeIdA))
+      .sort((a, b) => b.similarity - a.similarity || a.id.localeCompare(b.id))
       .map((pair) => ({ ...pair }));
   }
 
@@ -243,6 +352,48 @@ export class DuplicateStore implements IDuplicateStore {
       const nextPairs = [
         ...previous.filter((pair) => pair.nodeIdA !== uid && pair.nodeIdB !== uid),
         ...deduped.values(),
+      ];
+      return this.commitPairs(nextPairs);
+    });
+  }
+
+  /** 用本地全量向量比对结果替换 pending 相似对，同时永久保留所有既有 dismissed 记录。 */
+  async replaceAllPairs(
+    matches: Array<{ nodeIdA: string; nodeIdB: string; type: CRType; similarity: number }>,
+  ): Promise<Result<void>> {
+    return this.enqueue(async () => {
+      const dismissedById = new Map<string, DuplicatePair>();
+      for (const pair of this.store.pairs) {
+        if (pair.status === "dismissed") dismissedById.set(pair.id, pair);
+      }
+
+      const deduped = new Map<string, DuplicatePair>();
+      for (const match of matches) {
+        if (!match.nodeIdA || !match.nodeIdB || match.nodeIdA === match.nodeIdB) continue;
+        if (!Number.isFinite(match.similarity)) continue;
+        const clamped = Math.max(0, Math.min(1, match.similarity));
+        const { id, nodeIdA, nodeIdB } = canonicalPairId(match.nodeIdA, match.nodeIdB);
+        const dismissed = dismissedById.get(id);
+        if (dismissed) {
+          // 保留用户已忽略状态，并同步最新相似度。
+          dismissedById.set(id, { ...dismissed, similarity: clamped });
+          continue;
+        }
+        const existing = deduped.get(id);
+        if (existing && existing.similarity >= clamped) continue;
+        deduped.set(id, {
+          id,
+          nodeIdA,
+          nodeIdB,
+          type: match.type,
+          similarity: clamped,
+          status: "pending",
+        });
+      }
+
+      const nextPairs = [
+        ...Array.from(deduped.values()).sort((a, b) => b.similarity - a.similarity || a.id.localeCompare(b.id)),
+        ...dismissedById.values(),
       ];
       return this.commitPairs(nextPairs);
     });
