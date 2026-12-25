@@ -102,13 +102,31 @@ function tryReloadObsidian(vaultPath) {
       encoding: "utf8",
       timeout: 10_000,
     });
-    if (!/\benabled\s+true\b/i.test(info)) {
-      return `skipped (plugin disabled in vault "${vaultName}")`;
+    if (/\benabled\s+true\b/i.test(info)) {
+      execFileSync(cli, [`vault=${vaultName}`, "plugin:reload", `id=${PLUGIN_ID}`], {
+        encoding: "utf8",
+        timeout: 15_000,
+      });
+    } else {
+      // 兼容 lazy-plugins：插件未在 community-plugins.json 中启用，但已由延迟加载器挂载在内存中。
+      const loaded = execFileSync(
+        cli,
+        [`vault=${vaultName}`, "eval", `code=Boolean(app.plugins.plugins['${PLUGIN_ID}'])`],
+        { encoding: "utf8", timeout: 10_000 },
+      ).trim();
+      if (!/\btrue\b/i.test(loaded)) {
+        return `skipped (plugin not loaded in vault "${vaultName}")`;
+      }
+      execFileSync(
+        cli,
+        [
+          `vault=${vaultName}`,
+          "eval",
+          `code=app.plugins.unloadPlugin('${PLUGIN_ID}').then(() => app.plugins.loadPlugin('${PLUGIN_ID}')).then(() => Boolean(app.plugins.plugins['${PLUGIN_ID}']))`,
+        ],
+        { encoding: "utf8", timeout: 15_000 },
+      );
     }
-    execFileSync(cli, [`vault=${vaultName}`, "plugin:reload", `id=${PLUGIN_ID}`], {
-      encoding: "utf8",
-      timeout: 15_000,
-    });
     const errors = execFileSync(cli, [`vault=${vaultName}`, "dev:errors"], {
       encoding: "utf8",
       timeout: 10_000,
