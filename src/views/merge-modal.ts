@@ -1,6 +1,6 @@
 /**
  * 重复笔记合并弹窗（基于 Obsidian 原生 Modal）。
- * 流程：影响预览 -> 生成合并稿（可关闭并在队列继续）-> 通俗结论与可折叠对照审阅 -> 分阶段提交进度。
+ * 流程：影响预览 -> 生成合并稿（关闭弹窗，在任务队列中进行）-> 通俗结论与可折叠对照审阅 -> 分阶段提交进度。
  */
 
 import { type App, Modal, Notice } from "obsidian";
@@ -50,15 +50,11 @@ function splitLines(raw: string): string[] {
 }
 
 export class MergeModal extends Modal {
-  private step: "impact" | "generating" | "review" | "confirming" = "impact";
+  private step: "impact" | "review" | "confirming" = "impact";
   private canonicalNodeId: string;
   private impact: DuplicateMergeImpact | null = null;
   private impactLoading = false;
   private preview: DuplicateMergePreview | null = null;
-  private draftTaskId: string | null = null;
-  private startedAt = 0;
-  private elapsedTimer: number | null = null;
-  private queueUnsub: (() => void) | null = null;
   private confirmPhase: DuplicateMergePhase = "prepared";
   private sourceView: "canonical" | "redundant" = "canonical";
   private feedback = "";
@@ -73,8 +69,7 @@ export class MergeModal extends Modal {
   private draftParents = "";
   private draftBody = "";
 
-  // DOM 句柄（用于原地刷新计时、覆盖率提示和阶段文案）
-  private timerEl: HTMLElement | null = null;
+  // DOM 句柄（用于原地刷新覆盖率提示和阶段文案）
   private checkSummaryEl: HTMLElement | null = null;
   private sourcePanelEl: HTMLElement | null = null;
   private phaseEl: HTMLElement | null = null;
@@ -97,24 +92,13 @@ export class MergeModal extends Modal {
     this.modalEl.addClass("cr-modal", "cr-merge-modal");
     this.titleEl.setText("处理重复笔记");
 
-    this.queueUnsub = this.port.subscribeQueue(() => this.onQueueUpdated());
-
     if (this.options.initialPreview) {
       void this.loadImpact();
       this.render();
       return;
     }
 
-    // 重开弹窗时自动接上正在进行或已完成的合并稿任务。
     const draftStatus = this.port.getMergeDraft(this.options.pair.pair.id);
-    if (draftStatus.state === "generating") {
-      this.step = "generating";
-      this.draftTaskId = draftStatus.taskId ?? null;
-      this.startedAt = draftStatus.startedAt ?? Date.now();
-      this.startTimer();
-      this.render();
-      return;
-    }
     if (draftStatus.state === "ready" && draftStatus.preview) {
       this.canonicalNodeId = draftStatus.preview.canonical.nodeId;
       this.applyPreview(draftStatus.preview);
@@ -125,15 +109,16 @@ export class MergeModal extends Modal {
     }
 
     this.step = "impact";
-    this.render();
     void this.loadImpact();
+    if (draftStatus.state === "failed") {
+      this.feedback = `上次生成失败：${draftStatus.errorMessage ?? "原因未知"}`;
+      this.feedbackError = true;
+    }
+    this.render();
   }
 
   onClose(): void {
     this.closed = true;
-    this.stopTimer();
-    this.queueUnsub?.();
-    this.queueUnsub = null;
     this.contentEl.empty();
   }
 
@@ -168,54 +153,6 @@ export class MergeModal extends Modal {
     else if (this.step === "review") this.render();
   }
 
-  private onQueueUpdated(): void {
-    if (this.closed || this.step !== "generating") return;
-    const status = this.port.getMergeDraft(this.options.pair.pair.id);
-    if (status.state === "ready" && status.preview) {
-      this.stopTimer();
-      this.canonicalNodeId = status.preview.canonical.nodeId;
-      this.applyPreview(status.preview);
-      this.step = "review";
-      this.feedback = "";
-      this.feedbackError = false;
-      void this.loadImpact();
-      this.render();
-      return;
-    }
-    if (status.state === "failed") {
-      this.stopTimer();
-      this.step = "impact";
-      this.feedback = status.errorMessage ?? "合并稿生成失败";
-      this.feedbackError = true;
-      this.render();
-      return;
-    }
-    if (status.state === "cancelled") {
-      this.stopTimer();
-      this.step = "impact";
-      this.feedback = "合并稿生成已取消，可以重新生成。";
-      this.feedbackError = false;
-      this.render();
-    }
-  }
-
-  private startTimer(): void {
-    this.stopTimer();
-    this.elapsedTimer = window.setInterval(() => {
-      if (this.timerEl && this.step === "generating") {
-        const seconds = Math.max(0, Math.floor((Date.now() - this.startedAt) / 1000));
-        this.timerEl.setText(`正在生成合并稿 · 已用 ${seconds} 秒`);
-      }
-    }, 1000);
-  }
-
-  private stopTimer(): void {
-    if (this.elapsedTimer !== null) {
-      window.clearInterval(this.elapsedTimer);
-      this.elapsedTimer = null;
-    }
-  }
-
   private async startGeneration(): Promise<void> {
     if (!this.impact || this.impactLoading) return;
     this.feedback = "";
@@ -230,24 +167,8 @@ export class MergeModal extends Modal {
       return;
     }
 
-    this.draftTaskId = result.value.taskId;
-    this.startedAt = Date.now();
-    this.step = "generating";
-    this.startTimer();
-    this.render();
-    // 若底层同步完成，立即同步状态。
-    this.onQueueUpdated();
-  }
-
-  private async cancelGeneration(): Promise<void> {
-    if (!this.draftTaskId) return;
-    await this.port.cancelTask(this.draftTaskId);
-    this.stopTimer();
-    this.draftTaskId = null;
-    this.step = "impact";
-    this.feedback = "合并稿生成已取消，可以重新生成。";
-    this.feedbackError = false;
-    this.render();
+    new Notice("已开始生成合并稿，完成后会通知你。");
+    this.close();
   }
 
   private async submitConfirm(): Promise<void> {
@@ -313,15 +234,12 @@ export class MergeModal extends Modal {
   private render(): void {
     this.contentEl.empty();
     this.contentEl.addClass("cr-merge-modal__body");
-    this.timerEl = null;
     this.checkSummaryEl = null;
     this.sourcePanelEl = null;
     this.phaseEl = null;
 
     if (this.step === "impact") {
       this.renderImpactStep();
-    } else if (this.step === "generating") {
-      this.renderGeneratingStep();
     } else if (this.step === "review") {
       this.renderReviewStep();
     } else {
@@ -436,33 +354,6 @@ export class MergeModal extends Modal {
     startBtn.disabled = this.impactLoading || !this.impact;
     startBtn.addEventListener("click", () => {
       void this.startGeneration();
-    });
-  }
-
-  private renderGeneratingStep(): void {
-    const box = this.contentEl.createDiv({ cls: "cr-merge-generating" });
-    const seconds = Math.max(0, Math.floor((Date.now() - this.startedAt) / 1000));
-    this.timerEl = box.createDiv({
-      cls: "cr-merge-generating__state",
-      text: `正在生成合并稿 · 已用 ${seconds} 秒`,
-    });
-    box.createEl("p", {
-      cls: "cr-merge-generating__hint",
-      text: "可以关闭此窗口，生成在任务队列中继续；完成后再点“合并”查看合并稿。",
-    });
-
-    const footer = this.contentEl.createDiv({ cls: "cr-modal-footer" });
-    footer.createSpan();
-    const actions = footer.createDiv({ cls: "cr-modal-footer__actions" });
-    const closeBtn = actions.createEl("button", { text: "后台继续", attr: { type: "button" } });
-    closeBtn.addEventListener("click", () => this.close());
-    const cancelBtn = actions.createEl("button", {
-      cls: "mod-warning",
-      text: "取消生成",
-      attr: { type: "button" },
-    });
-    cancelBtn.addEventListener("click", () => {
-      void this.cancelGeneration();
     });
   }
 
@@ -662,13 +553,13 @@ export class MergeModal extends Modal {
   }
 
   private renderConfirmingStep(): void {
-    const box = this.contentEl.createDiv({ cls: "cr-merge-generating" });
+    const box = this.contentEl.createDiv({ cls: "cr-merge-confirming" });
     this.phaseEl = box.createDiv({
-      cls: "cr-merge-generating__state",
+      cls: "cr-merge-confirming__state",
       text: PHASE_TEXT[this.confirmPhase] ?? "正在执行合并…",
     });
     box.createEl("p", {
-      cls: "cr-merge-generating__hint",
+      cls: "cr-merge-confirming__hint",
       text: "完成后窗口会自动关闭，后台语义索引不会阻塞此操作。",
     });
   }

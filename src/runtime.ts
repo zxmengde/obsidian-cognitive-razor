@@ -318,6 +318,11 @@ export class PluginRuntime {
     await this.mergeEngine.initialize();
     await this.loadMergeDraftCache();
     await this.queue.initialize();
+    const seenMergeTasks = new Set(
+      this.queue.getSnapshot().tasks
+        .filter((task) => task.stageId === "merge" && task.state === "completed")
+        .map((task) => task.id),
+    );
 
     let lastEmbedKey = JSON.stringify(buildEmbeddingProfile(this.settingsStore.getSettings()));
     this.unsubs.push(
@@ -337,12 +342,17 @@ export class PluginRuntime {
         const pendingPairs = this.duplicateStore.getPendingPairs();
         for (const task of snap.tasks) {
           if (task.stageId !== "merge" || task.state !== "completed") continue;
-          const payloadPairId = typeof task.payload?.pairId === "string" ? task.payload.pairId : undefined;
-          const matchedPair = payloadPairId
-            ? pendingPairs.find((p) => p.id === payloadPairId)
-            : pendingPairs.find((p) => mergeWorkflowId(p.id) === task.workflowId);
-          const pairId = payloadPairId ?? matchedPair?.id;
-          if (pairId && !this.mergeDraftCache.has(pairId)) {
+          const pairId = pendingPairs.find((p) => mergeWorkflowId(p.id) === task.workflowId)?.id;
+          if (!pairId) continue;
+          if (!seenMergeTasks.has(task.id)) {
+            // 重新生成时缓存里可能还是上一稿，新任务完成后必须重读。
+            seenMergeTasks.add(task.id);
+            this.mergeDraftCache.delete(pairId);
+            void this.refreshMergeDraftForPair(pairId).then(() => {
+              if (this.disposed || !this.mergeDraftCache.has(pairId)) return;
+              new Notice(`合并稿已生成：${task.noteTitle ?? ""}\n在“相似笔记”中点“查看合并稿”。`);
+            });
+          } else if (!this.mergeDraftCache.has(pairId)) {
             void this.refreshMergeDraftForPair(pairId);
           }
         }

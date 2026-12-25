@@ -1359,17 +1359,20 @@ export class WorkbenchView extends ItemView {
     }
 
     const actions = card.createDiv({ cls: "cr-dup-card__actions" });
-    const mergeBtn = actions.createEl("button", {
-      cls: "mod-cta cr-wb-mini-btn",
-      text: "合并",
-      attr: { type: "button" },
-    });
-    mergeBtn.addEventListener("click", () => {
-      new MergeModal(this.app, this.port, {
-        pair: item,
-        onMerged: () => this.renderDuplicatesSection(),
-      }).open();
-    });
+    // 生成期间没有可审阅的内容，取消入口在任务队列。
+    if (item.draftStatus !== "generating") {
+      const mergeBtn = actions.createEl("button", {
+        cls: "mod-cta cr-wb-mini-btn",
+        text: item.draftStatus === "ready" ? "查看合并稿" : "合并",
+        attr: { type: "button" },
+      });
+      mergeBtn.addEventListener("click", () => {
+        new MergeModal(this.app, this.port, {
+          pair: item,
+          onMerged: () => this.renderDuplicatesSection(),
+        }).open();
+      });
+    }
 
     const dismissBtn = actions.createEl("button", {
       cls: "cr-wb-mini-btn",

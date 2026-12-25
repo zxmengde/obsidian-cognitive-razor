@@ -928,16 +928,16 @@
   color: var(--text-muted);
 }
 
-.cr-merge-generating {
+.cr-merge-confirming {
   padding: 20px 0;
 }
 
-.cr-merge-generating__state {
+.cr-merge-confirming__state {
   font-weight: 600;
   color: var(--text-normal);
 }
 
-.cr-merge-generating__hint {
+.cr-merge-confirming__hint {
   font-size: var(--font-ui-smaller);
   color: var(--text-muted);
 }

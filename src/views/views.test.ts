@@ -517,19 +517,39 @@ describe("MergeModal", () => {
     expect(mock.port.previewMergeImpact).toHaveBeenCalledWith("pair-1", "uid-b");
   });
 
-  it("reconnects to an already-generating draft and shows timer + cancel", () => {
-    vi.useFakeTimers();
+  it("closes with a notice once generation is queued, and stays open when queuing fails", async () => {
     const mock = createMockWorkbenchPort();
-    mock.setDraftStatus({ state: "generating", taskId: "merge-task-1", startedAt: Date.now() - 3000 });
+    vi.mocked(mock.port.startMergeDraft).mockResolvedValueOnce(err("E102_CONFIG_ERROR", "合并任务模型不可用"));
     const modal = new MergeModal(new App(), mock.port, { pair: makePairView() });
     modal.open();
+    await Promise.resolve();
+    await Promise.resolve();
+    const clickStart = async () => {
+      Array.from(modal.contentEl.querySelectorAll("button"))
+        .find((b) => b.textContent === "生成合并稿")
+        ?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    };
 
-    expect(modal.contentEl.textContent).toContain("正在生成合并稿 · 已用 3 秒");
-    const cancelBtn = Array.from(modal.contentEl.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("取消生成"),
-    );
-    cancelBtn?.click();
-    expect(mock.port.cancelTask).toHaveBeenCalledWith("merge-task-1");
+    await clickStart();
+    expect(document.body.contains(modal.containerEl)).toBe(true);
+    expect(modal.contentEl.textContent).toContain("合并任务模型不可用");
+
+    await clickStart();
+    expect(document.body.contains(modal.containerEl)).toBe(false);
+    expect(noticeMessages.map((item) => item.message).join()).toContain("已开始生成合并稿");
+  });
+
+  it("explains the previous failure when reopened", async () => {
+    const mock = createMockWorkbenchPort();
+    mock.setDraftStatus({ state: "failed", taskId: "merge-task-1", errorMessage: "触发速率限制 (429)" });
+    const modal = new MergeModal(new App(), mock.port, { pair: makePairView() });
+    modal.open();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(modal.contentEl.textContent).toContain("上次生成失败：触发速率限制 (429)");
+    modal.close();
   });
 
   it("shows plain summary up front with collapsed draft editor and source coverage", async () => {
@@ -594,6 +614,22 @@ describe("MergeModal", () => {
 });
 
 describe("WorkbenchView", () => {
+  it("offers the merge entry only when there is something to start or review", async () => {
+    const mock = createMockWorkbenchPort();
+    const view = new WorkbenchView(new WorkspaceLeaf(), mock.port);
+    await view.onOpen();
+    const labels = () =>
+      Array.from(view.contentEl.querySelectorAll(".cr-dup-card__actions button")).map((b) => b.textContent);
+
+    mock.setDuplicates([makePairView()]);
+    expect(labels()).toEqual(["合并", "忽略"]);
+    mock.setDuplicates([{ ...makePairView(), draftStatus: "generating" }]);
+    expect(labels()).toEqual(["忽略"]);
+    mock.setDuplicates([{ ...makePairView(), draftStatus: "ready" }]);
+    expect(labels()).toEqual(["查看合并稿", "忽略"]);
+    await view.onClose();
+  });
+
   it("supports define timer + cancel abort clearing input", async () => {
     vi.useFakeTimers();
     const mock = createMockWorkbenchPort();

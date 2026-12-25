@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TFile, type App, type Plugin } from "obsidian";
+import { noticeMessages } from "../__mocks__/obsidian";
 import { PluginRuntime } from "./runtime";
 import { SettingsStore } from "./storage";
 import { ok } from "./shared/utils";
@@ -305,6 +306,38 @@ describe("PluginRuntime v1 compatibility & startup", () => {
         expect(maint.value.indexedEntries).toBe(2);
         expect(maint.value.legacyFilesPendingMigration).toBeGreaterThanOrEqual(2);
       }
+
+      // 6. 合并稿完成后发出一次通知；重新生成后读到的是新稿而不是缓存的旧稿
+      await settingsStore.updateSettings({
+        providers: cur.providers,
+        defaultProviderId: cur.defaultProviderId,
+        taskModels: cur.taskModels,
+      });
+      const pairId = `${uidA}--${uidB}`;
+      let draftBody = "第一稿";
+      runtime.queue.registerExecutor("merge", async () => {
+        const draftsDir = path.join(dataDir, "merge-drafts");
+        await mkdir(draftsDir, { recursive: true });
+        await writeFile(
+          path.join(draftsDir, `${pairId}.json`),
+          JSON.stringify({
+            pairId, canonicalNodeId: uidA, redundantNodeId: uidB, canonicalContentHash: "a", redundantContentHash: "b",
+            body: draftBody, name: "物理学 (Physics)", aliases: [], tags: [], parents: [], sourceUids: [], conflicts: [],
+          }),
+          "utf8",
+        );
+        return ok(undefined);
+      });
+      noticeMessages.length = 0;
+      const readyNotices = () => noticeMessages.filter((item) => item.message.includes("合并稿已生成"));
+      expect((await wb.startMergeDraft(pairId, uidA)).ok).toBe(true);
+      await vi.waitFor(() => expect(readyNotices()).toHaveLength(1));
+      expect(wb.getMergeDraft(pairId).preview?.draft.body).toBe("第一稿");
+
+      draftBody = "第二稿";
+      expect((await wb.startMergeDraft(pairId, uidA)).ok).toBe(true);
+      await vi.waitFor(() => expect(readyNotices()).toHaveLength(2));
+      expect(wb.getMergeDraft(pairId).preview?.draft.body).toBe("第二稿");
     } finally {
       await runtime.dispose();
     }
