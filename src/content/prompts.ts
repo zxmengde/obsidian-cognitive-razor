@@ -375,6 +375,25 @@ export class PromptService {
   buildMerge(mergeInput: string): Promise<Result<ChatMessage[]>> {
     return this.buildFromKey(OPERATION_TEMPLATE_KEYS.merge, { CTX_CURRENT: mergeInput });
   }
+
+  /** 使用已预加载的内存模板同步渲染完整提示词文本（供 PromptBuilderPort 零 I/O 调用）。 */
+  renderSync(
+    key: string,
+    slots: Readonly<Record<string, string>>,
+    optionalSlots: readonly string[] = [],
+    vaultContext?: string,
+  ): Result<string> {
+    if (!this.loaded) {
+      return err("E310_INVALID_STATE", "提示词模板尚未预加载");
+    }
+    const template = this.templates.get(key);
+    if (!template) {
+      return err("E102_CONFIG_ERROR", `缺少提示词模板: ${key}`);
+    }
+    const rendered = renderTemplate(template, slots, optionalSlots);
+    if (!rendered.ok) return rendered;
+    return vaultContext ? insertContextBeforeTask(rendered.value, vaultContext) : rendered;
+  }
 }
 
 // ============================================================================

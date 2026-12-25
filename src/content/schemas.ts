@@ -295,23 +295,23 @@ const WRITE_FIELD_SCHEMAS: Readonly<Record<CRType, Readonly<Record<string, JsonS
 export function getDefineResponseFormat(): ChatResponseFormat {
   const candidate: JsonSchemaNode = {
     type: "object",
-    required: ["chinese", "english", "confidence"],
+    required: ["standard_name_cn", "standard_name_en", "confidence_score"],
     properties: {
-      chinese: { type: "string", minLength: 0 },
-      english: { type: "string", minLength: 0 },
-      confidence: { type: "number", minimum: 0, maximum: 1 },
+      standard_name_cn: { type: "string", minLength: 0 },
+      standard_name_en: { type: "string", minLength: 0 },
+      confidence_score: { type: "number", minimum: 0, maximum: 1 },
     },
   };
   return wrapFormat("define_preview", {
     type: "object",
-    required: ["candidates", "coreDefinition"],
+    required: ["classification_result"],
     properties: {
-      candidates: {
+      classification_result: {
         type: "object",
+        description: "各类型的规范中英文名称与匹配度；无可靠名称用空字符串。",
         required: [...CR_TYPES],
         properties: Object.fromEntries(CR_TYPES.map((type) => [type, candidate])),
       },
-      coreDefinition: { type: "string" },
     },
   });
 }
@@ -354,11 +354,12 @@ export function getPatchResponseFormat(name: "verify_fix_patches" | "revise_patc
         type: "array",
         items: {
           type: "object",
-          required: ["issueIndex", "original", "replacement", "reason"],
+          required: ["issueIndex", "action", "target", "replacement", "reason"],
           properties: {
-            issueIndex: { anyOf: [{ type: "integer", minimum: 1 }, { type: "null" }] },
-            original: { type: "string" },
-            replacement: { type: "string" },
+            issueIndex: { type: "integer", minimum: 1 },
+            action: { type: "string", enum: ["replace", "delete", "manual_only"] },
+            target: { type: "string", minLength: 0 },
+            replacement: { type: "string", minLength: 0 },
             reason: { type: "string" },
           },
         },
@@ -484,20 +485,45 @@ function validateNode(value: unknown, node: JsonSchemaNode, pathLabel: string): 
 export function validateDefineOutput(raw: string | unknown): Result<DefinePreview> {
   const parsed = parseAndSanitizeJson(raw);
   if (!parsed.ok) return parsed;
-  const schema = getDefineResponseFormat().json_schema.schema as JsonSchemaNode;
-  const failure = validateNode(parsed.value, schema, "$");
-  if (failure) return err("E210_MODEL_OUTPUT_INVALID", `概念识别输出无效: ${failure}`);
+  if (!isRecord(parsed.value)) return err("E210_MODEL_OUTPUT_INVALID", "概念识别输出应为对象");
 
-  const obj = parsed.value as { candidates: Record<CRType, { chinese: string; english: string; confidence: number }>; coreDefinition: string };
-  const candidates = {} as Record<CRType, DefineCandidate>;
-  for (const type of CR_TYPES) {
-    const item = obj.candidates[type];
-    candidates[type] = {
-      name: { chinese: item.chinese.trim(), english: item.english.trim() },
-      confidence: item.confidence,
-    };
+  // 兼容 prompts/base/operations/define.md 线协议（classification_result）与内部 candidates 形态
+  if (isRecord(parsed.value.classification_result)) {
+    const schema = getDefineResponseFormat().json_schema.schema as JsonSchemaNode;
+    const failure = validateNode(parsed.value, schema, "$");
+    if (failure) return err("E210_MODEL_OUTPUT_INVALID", `概念识别输出无效: ${failure}`);
+    const map = parsed.value.classification_result as Record<
+      CRType,
+      { standard_name_cn: string; standard_name_en: string; confidence_score: number }
+    >;
+    const candidates = {} as Record<CRType, DefineCandidate>;
+    for (const type of CR_TYPES) {
+      const item = map[type];
+      candidates[type] = {
+        name: { chinese: item.standard_name_cn.trim(), english: item.standard_name_en.trim() },
+        confidence: item.confidence_score,
+      };
+    }
+    const coreDefinition = typeof parsed.value.coreDefinition === "string" ? parsed.value.coreDefinition.trim() : "";
+    return ok({ candidates, coreDefinition });
   }
-  return ok({ candidates, coreDefinition: obj.coreDefinition.trim() });
+
+  if (isRecord(parsed.value.candidates) && typeof parsed.value.coreDefinition === "string") {
+    const candidates = {} as Record<CRType, DefineCandidate>;
+    for (const type of CR_TYPES) {
+      const item = parsed.value.candidates[type];
+      if (!isRecord(item) || typeof item.chinese !== "string" || typeof item.english !== "string" || typeof item.confidence !== "number" || !Number.isFinite(item.confidence) || item.confidence < 0 || item.confidence > 1) {
+        return err("E210_MODEL_OUTPUT_INVALID", `概念识别输出无效: $.candidates.${type} 结构非法`);
+      }
+      candidates[type] = {
+        name: { chinese: item.chinese.trim(), english: item.english.trim() },
+        confidence: item.confidence,
+      };
+    }
+    return ok({ candidates, coreDefinition: parsed.value.coreDefinition.trim() });
+  }
+
+  return err("E210_MODEL_OUTPUT_INVALID", "概念识别输出缺少 classification_result 字段");
 }
 
 export function validateTagOutput(raw: string | unknown): Result<{ aliases: string[]; tags: string[] }> {
@@ -544,17 +570,41 @@ export function validatePatchOutput(raw: string | unknown): Result<{ patches: Ve
     if (!isRecord(item)) {
       return err("E210_MODEL_OUTPUT_INVALID", `$.patches[${i}] 应为对象`);
     }
-    const allowed = new Set(["issueIndex", "original", "replacement", "reason"]);
+    const isWireFormat = "action" in item || "target" in item;
+    const allowed = isWireFormat
+      ? new Set(["issueIndex", "action", "target", "replacement", "reason"])
+      : new Set(["issueIndex", "original", "replacement", "reason"]);
     const unknown = Object.keys(item).filter((key) => !allowed.has(key));
     if (unknown.length > 0) {
       return err("E210_MODEL_OUTPUT_INVALID", `$.patches[${i}] 包含未声明字段: ${unknown.join(", ")}`);
     }
-    if (typeof item.original !== "string") {
-      return err("E210_MODEL_OUTPUT_INVALID", `$.patches[${i}].original 应为字符串`);
+
+    let original = "";
+    let replacement = "";
+    if (isWireFormat) {
+      const action = item.action;
+      if (action !== "replace" && action !== "delete" && action !== "manual_only") {
+        return err("E210_MODEL_OUTPUT_INVALID", `$.patches[${i}].action 必须为 replace/delete/manual_only`);
+      }
+      if (typeof item.target !== "string") {
+        return err("E210_MODEL_OUTPUT_INVALID", `$.patches[${i}].target 应为字符串`);
+      }
+      if (typeof item.replacement !== "string") {
+        return err("E210_MODEL_OUTPUT_INVALID", `$.patches[${i}].replacement 应为字符串`);
+      }
+      original = action === "manual_only" ? "" : item.target;
+      replacement = action === "replace" ? item.replacement : "";
+    } else {
+      if (typeof item.original !== "string") {
+        return err("E210_MODEL_OUTPUT_INVALID", `$.patches[${i}].original 应为字符串`);
+      }
+      if (typeof item.replacement !== "string") {
+        return err("E210_MODEL_OUTPUT_INVALID", `$.patches[${i}].replacement 应为字符串`);
+      }
+      original = item.original;
+      replacement = item.replacement;
     }
-    if (typeof item.replacement !== "string") {
-      return err("E210_MODEL_OUTPUT_INVALID", `$.patches[${i}].replacement 应为字符串`);
-    }
+
     if (typeof item.reason !== "string") {
       return err("E210_MODEL_OUTPUT_INVALID", `$.patches[${i}].reason 应为字符串`);
     }
@@ -567,8 +617,8 @@ export function validatePatchOutput(raw: string | unknown): Result<{ patches: Ve
     }
     patches.push({
       ...(issueIndex !== undefined ? { issueIndex } : {}),
-      original: item.original,
-      replacement: item.replacement,
+      original,
+      replacement,
       reason: item.reason,
     });
   }

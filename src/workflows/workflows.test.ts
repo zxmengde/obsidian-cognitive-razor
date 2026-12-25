@@ -472,7 +472,7 @@ function createMemoryDuplicateStore(initialPairs: DuplicatePair[] = []): IDuplic
 }
 
 function createMockLlm(
-  settingsStore: ISettingsStore,
+  _settingsStore: ISettingsStore,
   handlers: {
     chat?: (req: ChatRequest) => Promise<Result<ChatResponse>>;
     embed?: (req: EmbedRequest) => Promise<Result<EmbedResponse>>;

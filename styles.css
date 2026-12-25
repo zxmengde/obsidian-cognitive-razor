@@ -1,370 +1,1115 @@
 /**
- * Cognitive Razor - Obsidian Plugin Styles
- *
- * 全局样式：CSS 变量、按钮、动画、无障碍增强与响应式规则。
- * 组件自身的样式写在各 Svelte 文件里。
+ * Cognitive Razor 原生主题样式表
+ * 仅使用 Obsidian 内置 CSS 变量，兼容亮色与暗色主题。
  */
 
-/* ========================================
-   1. Scope & Variable Mapping
-   ======================================== */
+/* ==========================================================================
+   通用微件（徽章、按钮、提示条）
+   ========================================================================== */
 
-.cr-scope {
-    /* === 间距系统（唯一间距入口） === */
-    --cr-space-half: 2px;
-    --cr-space-1: var(--size-4-1, 4px);
-    --cr-space-1h: 6px;
-    --cr-space-2: var(--size-4-2, 8px);
-    --cr-space-3: var(--size-4-3, 12px);
-    --cr-space-4: var(--size-4-4, 16px);
-    --cr-space-5: var(--size-4-5, 20px);
-    --cr-space-6: var(--size-4-6, 24px);
-
-    /* === 颜色系统（唯一颜色入口） === */
-
-    /* 背景 */
-    --cr-bg-base: var(--background-primary);
-    --cr-bg-secondary: var(--background-secondary);
-    --cr-bg-hover: var(--background-modifier-hover);
-    --cr-bg-active: var(--background-modifier-active-hover, var(--background-modifier-hover));
-    --cr-bg-border-hover: var(--background-modifier-border-hover, var(--background-modifier-border));
-    --cr-bg-cover: var(--background-modifier-cover);
-
-    /* 文字 */
-    --cr-text-normal: var(--text-normal);
-    --cr-text-muted: var(--text-muted);
-    --cr-text-faint: var(--text-faint);
-    /* 用作文字的状态色与强调色向正文色混合：浅色主题更深、深色主题更亮，
-       小字号在两种主题下都达到 WCAG AA 4.5:1。边框与背景仍用下方原状态色。 */
-    --cr-text-accent: color-mix(in srgb, var(--interactive-accent) 60%, var(--text-normal));
-    --cr-text-on-accent: var(--text-on-accent);
-    --cr-text-error: color-mix(in srgb, var(--text-error) 75%, var(--text-normal));
-    --cr-text-warning: color-mix(in srgb, var(--color-orange) 55%, var(--text-normal));
-    --cr-text-success: color-mix(in srgb, var(--color-green) 55%, var(--text-normal));
-    --cr-text-info: color-mix(in srgb, var(--color-blue) 55%, var(--text-normal));
-
-    /* 边框 */
-    --cr-border: var(--background-modifier-border);
-    --cr-border-focus: var(--interactive-accent);
-
-    /* 交互色 */
-    --cr-interactive-accent: var(--interactive-accent);
-    --cr-interactive-accent-hover: var(--interactive-accent-hover);
-
-    /* 状态色 */
-    --cr-status-success: var(--color-green);
-    --cr-status-warning: var(--color-orange);
-    --cr-status-error: var(--color-red);
-    --cr-status-info: var(--color-blue);
-
-    /* 半透明叠加色（color-mix） */
-    --cr-overlay-success-10: color-mix(in srgb, var(--cr-status-success) 10%, transparent);
-    --cr-overlay-error-10: color-mix(in srgb, var(--cr-status-error) 10%, transparent);
-    --cr-overlay-info-15: color-mix(in srgb, var(--cr-status-info) 15%, transparent);
-    --cr-overlay-warning-15: color-mix(in srgb, var(--cr-status-warning) 15%, transparent);
-    --cr-overlay-warning-10: color-mix(in srgb, var(--cr-status-warning) 10%, var(--cr-bg-base));
-    --cr-overlay-accent-15: color-mix(in srgb, var(--cr-interactive-accent) 15%, transparent);
-
-    /* === 圆角 === */
-    --cr-radius-sm: var(--radius-s, 4px);
-    --cr-radius-md: var(--radius-m, 8px);
-
-    --cr-layer-modal: var(--layer-modal, 1000);
-
-    /* === 阴影 === */
-    --cr-shadow-lg: var(--shadow-l);
-
-    /* === 排版 === */
-    --cr-font-base: var(--font-ui-medium, 14px);
-    --cr-font-sm: var(--font-ui-small, 13px);
-    --cr-font-xs: var(--font-ui-smaller, 12px);
-    --cr-line-height-body: 1.5;
-    --cr-line-height-compact: 1.3;
-
-    /* === 工作台与设置页 === */
-    --cr-field-radius: var(--radius-s, 4px);
-    --cr-font-fine: var(--font-ui-smaller, 12px);
-    --cr-heading-workbench: var(--font-ui-large, 20px);
-    --cr-bg-field: var(--background-modifier-form-field);
-    --cr-bg-selected: var(--background-modifier-active-hover, var(--background-modifier-hover));
-    --cr-bg-modal: var(--modal-background);
-}
-.cr-scope:has(.cr-workbench-root) { background: var(--cr-bg-base); padding: 0; }
-.cr-scope .cr-workbench-root { color: var(--cr-text-normal); }
-
-/* ========================================
-   2. 动画关键帧
-   ======================================== */
-
-@keyframes cr-spin {
-    from { transform: rotate(0deg); }
-    to { transform: rotate(360deg); }
+.cr-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-s);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.4;
+  background: var(--background-modifier-hover);
+  color: var(--text-muted);
+  white-space: nowrap;
 }
 
-/* ========================================
-   3. 全局工具类
-   ======================================== */
-
-/* 加载旋转器 */
-.cr-scope .cr-loading-spinner {
-    border: 2px solid var(--cr-border);
-    border-top: 2px solid var(--cr-interactive-accent);
-    border-radius: 50%;
-    width: var(--cr-space-4);
-    height: var(--cr-space-4);
-    animation: cr-spin 0.8s linear infinite;
+.cr-badge--type {
+  color: var(--text-accent);
+  background: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
 }
 
-/* ========================================
-   4. 按钮系统
-   ======================================== */
-
-.cr-scope :is(.cr-btn-primary, .cr-btn-secondary, .cr-btn-ghost, .cr-btn-danger) {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--cr-space-1);
-    height: auto;
-    min-height: 32px;
-    padding: var(--cr-space-2) var(--cr-space-3);
-    border: 1px solid transparent;
-    border-radius: var(--cr-field-radius);
-    box-shadow: none;
-    font-size: var(--cr-font-sm);
-    font-weight: 500;
-    line-height: var(--cr-line-height-compact);
-    white-space: normal;
-    cursor: pointer;
-    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+.cr-badge--confidence,
+.cr-badge--sim {
+  font-variant-numeric: tabular-nums;
 }
 
-.cr-scope .cr-btn-primary { border-color: var(--cr-interactive-accent); background: var(--cr-interactive-accent); color: var(--cr-text-on-accent); }
-.cr-scope .cr-btn-primary { font-weight: 600; }
-.cr-scope .cr-btn-secondary { border-color: var(--cr-border); background: var(--cr-bg-secondary); color: var(--cr-text-normal); }
-.cr-scope .cr-btn-ghost { background: transparent; color: var(--cr-text-muted); }
-.cr-scope .cr-btn-danger { border-color: var(--cr-status-error); background: var(--cr-status-error); color: var(--cr-text-on-accent); }
-
-.cr-scope .cr-btn-primary:hover:not(:disabled) { border-color: var(--cr-interactive-accent-hover); background: var(--cr-interactive-accent-hover); }
-.cr-scope .cr-btn-secondary:hover:not(:disabled) { border-color: var(--cr-border-focus); background: var(--cr-bg-hover); }
-.cr-scope .cr-btn-ghost:hover:not(:disabled) { background: var(--cr-bg-hover); color: var(--cr-text-normal); }
-.cr-scope .cr-btn-danger:hover:not(:disabled) { opacity: 0.9; }
-
-.cr-scope :is(.cr-btn-primary, .cr-btn-secondary, .cr-btn-ghost, .cr-btn-danger):active:not(:disabled) { transform: scale(0.98); }
-
-.cr-scope :is(.cr-btn-primary, .cr-btn-secondary, .cr-btn-ghost, .cr-btn-danger):disabled { cursor: not-allowed; }
-.cr-scope :is(.cr-btn-secondary, .cr-btn-ghost, .cr-btn-danger):disabled { opacity: 0.5; }
-/* 不可用的主按钮改用中性底色：半透明强调色看起来仍像可点。加载中保持强调色表示进行中。 */
-.cr-scope .cr-btn-primary:disabled:not(.is-loading) { border-color: var(--cr-border); background: var(--cr-bg-hover); color: var(--cr-text-faint); }
-.cr-scope .cr-btn-primary.is-loading:disabled { opacity: 0.8; }
-
-/* --- 按钮尺寸修饰符 --- */
-
-/* 小尺寸：28px 高 */
-.cr-scope .cr-btn--sm {
-    min-height: 28px;
-    padding: var(--cr-space-1) var(--cr-space-2);
-    font-size: var(--cr-font-xs);
+.cr-badge--state.is-evergreen {
+  color: var(--text-success);
+  background: color-mix(in srgb, var(--color-green) 14%, transparent);
 }
 
-/* 图标按钮：28px × 28px 正方形 */
-.cr-scope .cr-btn--icon {
-    width: 28px;
-    height: 28px;
-    min-height: 28px;
-    padding: 0;
-    flex-shrink: 0;
+.cr-badge--state.is-draft {
+  color: var(--text-warning);
+  background: color-mix(in srgb, var(--color-orange) 14%, transparent);
 }
 
-.cr-scope .cr-btn--icon svg {
-    width: var(--cr-space-4);
-    height: var(--cr-space-4);
+.cr-badge--warning,
+.cr-badge--task.is-failed,
+.cr-badge--task.is-interrupted {
+  color: var(--text-error);
+  background: color-mix(in srgb, var(--color-red) 14%, transparent);
 }
 
-/* 按钮加载态由 Button.svelte 内联旋转器表示（.cr-loading-spinner），不再用伪元素。 */
-
-/* ========================================
-   5. 无障碍增强
-   ======================================== */
-
-/* 统一焦点样式 */
-.cr-scope *:focus-visible {
-    outline: 2px solid var(--cr-interactive-accent);
-    outline-offset: 2px;
+.cr-badge--task.is-running,
+.cr-badge--running {
+  color: var(--text-accent);
+  background: color-mix(in srgb, var(--interactive-accent) 14%, transparent);
 }
 
-/* 输入框焦点：内嵌 outline 避免布局偏移 */
-.cr-scope input:focus-visible,
-.cr-scope textarea:focus-visible,
-.cr-scope select:focus-visible {
-    outline-offset: -2px;
+.cr-badge--task.is-completed,
+.cr-badge--ready {
+  color: var(--text-success);
+  background: color-mix(in srgb, var(--color-green) 14%, transparent);
 }
 
-/* ========================================
-   6. 减少动画支持（prefers-reduced-motion）
-   ======================================== */
-
-@media (prefers-reduced-motion: reduce) {
-    /* 全局：禁用所有动画和过渡 */
-    .cr-scope *,
-    .cr-scope *::before,
-    .cr-scope *::after {
-        animation-duration: 0.01ms !important;
-        animation-iteration-count: 1 !important;
-        transition-duration: 0.01ms !important;
-    }
-
-    /* 加载旋转：静态替代 */
-    .cr-loading-spinner {
-        animation: none !important;
-        border-color: var(--cr-interactive-accent);
-        border-right-color: transparent;
-    }
-
-    /* 按钮 active scale 效果：禁用 */
-    .cr-scope :is(.cr-btn-primary, .cr-btn-secondary, .cr-btn-ghost, .cr-btn-danger):active {
-        transform: none !important;
-    }
+.cr-btn-link {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0 4px;
+  height: auto;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-accent);
+  cursor: pointer;
 }
 
-/* 高对比度模式 */
-@media (prefers-contrast: high) {
-    .cr-scope input,
-    .cr-scope select,
-    .cr-scope button {
-        border-width: 2px;
-    }
+.cr-btn-link:hover {
+  text-decoration: underline;
 }
 
-/* ========================================
-   7. 响应式布局（容器查询）
-   ======================================== */
-
-/* Workbench sizing inherits the host UI scale, not Markdown heading scale. */
-.cr-workbench-root { font-size: var(--cr-font-base); line-height: var(--cr-line-height-body); }
-.cr-workbench-root *, .cr-workbench-root *::before, .cr-workbench-root *::after { box-sizing: border-box; }
-
-/* 工作台面板：根节点本身既是容器，也是下方内层组件容器查询的参照。 */
-.cr-workbench-root {
-    container-type: inline-size;
-    container-name: cr-workbench;
+.cr-btn-link.is-danger {
+  color: var(--text-error);
 }
 
-/* 窄侧栏：工作台根节点的间距必须跟着可见宽度收紧。容器只能查询后代，
-   根节点查询自身的规则永远不会匹配，所以把外面的视图容器设为查询上下文。 */
-.cr-scope:has(.cr-workbench-root) {
-    container-type: inline-size;
-    container-name: cr-workbench-pane;
+.cr-icon-btn {
+  padding: 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  border-radius: var(--radius-s);
 }
 
-/* 工作台区块标题：四个区块同一字号、字重与右侧动作样式。 */
-.cr-workbench-root .cr-section-header { display: flex; align-items: center; justify-content: space-between; gap: var(--cr-space-3); min-height: 24px; margin-bottom: var(--cr-space-3); }
-.cr-workbench-root .cr-section-title { margin: 0; padding: 0; color: var(--cr-text-normal); font-size: var(--cr-font-sm); font-weight: 600; line-height: var(--cr-line-height-compact); }
-.cr-workbench-root .cr-section-hint { margin: 0; color: var(--cr-text-muted); font-size: var(--cr-font-xs); line-height: var(--cr-line-height-body); overflow-wrap: anywhere; }
-/* 句内文字按钮：宿主按钮默认有固定高度、底色与阴影，这里还原成链接外观。 */
-.cr-workbench-root .cr-text-action { flex-shrink: 0; height: auto; min-height: 24px; padding: 0; border: 0; box-shadow: none; background: none; color: var(--cr-text-accent); font-size: var(--cr-font-xs); cursor: pointer; }
-.cr-workbench-root .cr-text-action:hover { text-decoration: underline; }
-/* 折叠区的箭头：展开时转向下方。 */
-.cr-workbench-root .cr-disclosure { transition: transform 0.15s ease; }
-.cr-workbench-root details[open] > summary .cr-disclosure { transform: rotate(90deg); }
-.cr-workbench-root .cr-section-icon { flex-shrink: 0; color: var(--cr-text-muted); }
-.cr-workbench-root .cr-section-icon:focus-visible { outline: 2px solid var(--cr-border-focus); outline-offset: 1px; }
-
-/* 加载态与启动失败：视图在 Svelte 挂载前渲染这两个节点，缺少样式时失败原因
-   会变成一段没有着色的正文，看起来像正常内容。 */
-.cr-scope .cr-loading {
-    padding: var(--cr-space-4);
-    color: var(--cr-text-muted);
-    font-size: var(--cr-font-sm);
-    line-height: 1.7;
+.cr-icon-btn:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
 }
 
-.cr-scope .cr-error {
-    margin: var(--cr-space-4);
-    padding: var(--cr-space-3) var(--cr-space-4);
-    border: 1px solid var(--cr-status-error);
-    border-radius: var(--cr-field-radius);
-    background: var(--cr-overlay-error-10);
-    color: var(--cr-text-error);
-    font-size: var(--cr-font-sm);
-    line-height: 1.7;
-    overflow-wrap: anywhere;
+.cr-muted-hint {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
 }
 
-/* ========================================
-   8. 原生设置页
-   ======================================== */
-
-/* 设置页由 Obsidian 原生声明式设置渲染；这里只补宿主没有的状态标记，
-   其余外观全部沿用宿主。 */
-.cr-service-row .setting-item-name { display: flex; align-items: center; flex-wrap: wrap; gap: var(--cr-space-2); }
-.cr-service-badge {
-    padding: 0 var(--cr-space-1h);
-    border-radius: var(--cr-radius-sm);
-    background: var(--cr-overlay-accent-15);
-    color: var(--cr-text-accent);
-    font-size: var(--cr-font-xs);
-    font-weight: normal;
-    line-height: 1.6;
-}
-.cr-service-badge--muted { background: var(--cr-bg-hover); color: var(--cr-text-muted); }
-.cr-service-row.is-disabled .setting-item-info { opacity: 0.7; }
-.cr-service-row .setting-item-description { overflow-wrap: anywhere; }
-.cr-service-probe:empty, .cr-setting-progress:empty { display: none; }
-.cr-service-probe, .cr-setting-progress { margin-top: var(--cr-space-2); color: var(--cr-text-normal); }
-.cr-setting-block { display: block; }
-.cr-setting-block__body { width: 100%; min-width: 0; }
-.cr-setting-details summary { cursor: pointer; margin-top: var(--cr-space-2); }
-.cr-setting-details p { margin: var(--cr-space-2) 0 0; }
-.cr-setting-save-failed .setting-item-name { color: var(--cr-text-error); }
-.cr-danger-zone .setting-item-name { color: var(--cr-text-error); }
-.cr-confirm-message { margin-bottom: var(--cr-space-4); line-height: var(--cr-line-height-body); white-space: pre-wrap; }
-
-/* 原生行内的状态文字：说明区按行写入，警告与错误用语义色，不另做容器。 */
-.cr-setting-warning { color: var(--cr-text-warning); }
-.cr-setting-error { color: var(--cr-text-error); }
-.cr-setting-note .setting-item-name:empty { display: none; }
-.cr-task-overview .setting-item-name, .cr-task-parameter .setting-item-description { overflow-wrap: anywhere; }
-.cr-task-parameter .setting-item-control input[type="number"] { width: 8em; }
-
-/* 进行中的按钮保持可聚焦（aria-disabled），外观与禁用一致。 */
-.cr-scope button[aria-busy="true"] { opacity: 0.6; cursor: progress; }
-
-/* 服务编辑框：宿主 Modal 整体滚动，按钮行固定在底部，长表单时仍可直接保存或取消。 */
-.cr-service-editor .setting-item-heading { padding-inline-start: 0; }
-.cr-service-editor__intro { margin-top: 0; }
-.cr-service-editor .cr-required { color: var(--cr-text-error); }
-.cr-service-editor__probe:empty { display: none; }
-.cr-service-editor__probe, .cr-service-editor__save-error { margin-top: var(--cr-space-3); }
-.cr-service-editor .modal-button-container {
-    position: sticky;
-    bottom: 0;
-    z-index: 1;
-    margin-top: var(--cr-space-4);
-    padding-block: var(--cr-space-3);
-    background: var(--cr-bg-modal);
-}
-.cr-service-editor .cr-service-editor__test { margin-inline-end: auto; }
-
-/* Svelte 子页面（保存位置）与服务编辑框共用的页内样式。 */
-.cr-setting-page { container-type: inline-size; min-width: 0; }
-.cr-setting-page *, .cr-setting-page *::before, .cr-setting-page *::after { box-sizing: border-box; }
-.cr-setting-page summary:focus-visible, .cr-setting-page button:focus-visible { outline: 2px solid var(--cr-interactive-accent); outline-offset: 2px; }
-.cr-scope.cr-setting-page input, .cr-scope.cr-setting-page select { max-width: 100%; min-width: 0; }
-.cr-scope .cr-setting-page .cr-btn-ghost, .cr-scope.cr-setting-page .cr-btn-ghost { color: var(--cr-text-accent); }
-@container (max-width: 520px) {
-    .cr-setting-page .setting-item { flex-wrap: wrap; }
-    .cr-setting-page .setting-item-control { width: 100%; justify-content: flex-start; }
-    .cr-setting-page .setting-item-control input[type="text"] { width: 100%; min-width: 0; }
+.cr-inline-alert {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-s);
+  font-size: var(--font-ui-smaller);
+  background: var(--background-secondary);
+  border-left: 2px solid var(--interactive-accent);
+  color: var(--text-normal);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
 }
 
-/* Narrow panes: the doubled class outranks the scoped default padding in
-   WorkbenchRoot.svelte. The workbench root cannot query itself, hence the
-   surrounding .cr-scope view container. */
-@container cr-workbench-pane (max-width: 400px) {
-    .cr-scope .cr-workbench-root.cr-workbench-root { padding: var(--cr-space-4) var(--cr-space-3); }
+.cr-inline-alert.is-warning {
+  border-left-color: var(--text-warning);
 }
 
-/* Viewport fallback for hosts without container queries. */
-@media (max-width: 768px) {
-    .cr-scope .cr-workbench-root.cr-workbench-root { padding: var(--cr-space-4) var(--cr-space-3); }
+.cr-inline-alert.is-error {
+  border-left-color: var(--text-error);
+  color: var(--text-error);
+  background: color-mix(in srgb, var(--color-red) 8%, var(--background-secondary));
+}
+
+.cr-tab {
+  padding: 2px 8px;
+  font-size: var(--font-ui-smaller);
+  border: 1px solid transparent;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.cr-tab:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+.cr-tab.is-active {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+  border-color: var(--background-modifier-border);
+  font-weight: 500;
+}
+
+/* ==========================================================================
+   工作台侧边栏（适配 280–420px）
+   ========================================================================== */
+
+.cr-workbench {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 10px 12px 16px;
+  font-size: var(--font-ui-small);
+  color: var(--text-normal);
+}
+
+.cr-wb-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.cr-wb-section:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.cr-wb-section__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.cr-wb-section__header h3 {
+  margin: 0;
+  font-size: var(--font-ui-small);
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.cr-section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  color: var(--text-normal);
+  font-weight: 600;
+  font-size: var(--font-ui-small);
+  cursor: pointer;
+}
+
+.cr-wb-calm-line {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.cr-wb-input-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.cr-wb-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cr-wb-primary-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.cr-wb-mini-btn {
+  padding: 2px 8px;
+  height: auto;
+  font-size: var(--font-ui-smaller);
+  white-space: nowrap;
+}
+
+.cr-wb-defining {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+/* 概念类型选择器 */
+.cr-define-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.cr-define-picker__title {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.cr-define-picker__grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.cr-type-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-size: var(--font-ui-smaller);
+  cursor: pointer;
+}
+
+.cr-type-chip.is-selected {
+  border-color: var(--interactive-accent);
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.cr-define-picker__names {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cr-define-picker__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* 待建红链 */
+.cr-redlinks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cr-redlinks__toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 4px 8px;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  font-size: var(--font-ui-smaller);
+  cursor: pointer;
+}
+
+.cr-redlinks__toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cr-redlinks__toolbar .cr-wb-mini-btn {
+  margin-left: auto;
+}
+
+.cr-redlinks__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.cr-redlink-row {
+  padding: 6px;
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cr-redlink-row__main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cr-redlink-row__check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.cr-redlink-row__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cr-redlink-row__type {
+  flex: 0 0 auto;
+  font-size: var(--font-ui-smaller);
+}
+
+.cr-redlink-row__meta {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  padding-left: 20px;
+}
+
+.cr-redlink-row__error {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-error);
+  padding-left: 20px;
+}
+
+/* 当前笔记与 2×2 动作网格 */
+.cr-note-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cr-note-head__title {
+  font-weight: 600;
+  color: var(--text-normal);
+  word-break: break-word;
+}
+
+.cr-note-head__badges {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.cr-action-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.cr-action-btn {
+  width: 100%;
+  font-size: var(--font-ui-smaller);
+  padding: 6px 8px;
+  white-space: nowrap;
+}
+
+.cr-action-btn.is-active {
+  border-color: var(--interactive-accent);
+  color: var(--text-accent);
+}
+
+.cr-inline-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.cr-inline-panel__head,
+.cr-inline-panel__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: var(--font-ui-smaller);
+}
+
+.cr-revise-input {
+  width: 100%;
+  resize: vertical;
+  font-size: var(--font-ui-small);
+}
+
+.cr-expand-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cr-expand-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: var(--font-ui-smaller);
+  cursor: pointer;
+}
+
+.cr-expand-row.is-exists {
+  opacity: 0.65;
+}
+
+.cr-expand-row__body {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* 核查问题清单 */
+.cr-verify-issues {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cr-verify-issues__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.cr-verify-issues__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cr-verify-issue {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+}
+
+.cr-verify-issue.is-checked .cr-verify-issue__title {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.cr-verify-issue__title {
+  flex: 1 1 auto;
+  text-align: left;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  padding: 0;
+  height: auto;
+  color: var(--text-normal);
+  font-size: var(--font-ui-smaller);
+  white-space: normal;
+  cursor: pointer;
+}
+
+.cr-verify-issue__title:hover {
+  color: var(--text-accent);
+}
+
+/* 任务队列 */
+.cr-queue-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.cr-queue-tabs,
+.cr-queue-bulk {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.cr-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cr-task-row {
+  padding: 6px 8px;
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cr-task-row.is-running {
+  border-color: var(--interactive-accent);
+}
+
+.cr-task-row.is-failed,
+.cr-task-row.is-interrupted {
+  border-color: color-mix(in srgb, var(--color-red) 45%, var(--background-modifier-border));
+}
+
+.cr-task-row__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.cr-task-row__title-wrap {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.cr-task-row__title {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cr-task-row__stage {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.cr-task-row__progress {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cr-task-row__actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.cr-task-error summary {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-error);
+  cursor: pointer;
+}
+
+.cr-task-error__body {
+  margin-top: 4px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-normal);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* 相似笔记与恢复记录 */
+.cr-dup-list,
+.cr-recovery-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cr-dup-card {
+  padding: 6px 8px;
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cr-dup-card.is-recovery {
+  border-left: 2px solid var(--text-warning);
+}
+
+.cr-dup-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.cr-dup-card__names {
+  font-weight: 500;
+  word-break: break-word;
+}
+
+.cr-dup-card__meta {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.cr-dup-card__actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+/* ==========================================================================
+   状态栏
+   ========================================================================== */
+
+.cr-status-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.cr-status-bar__icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.cr-status-bar.is-active {
+  color: var(--text-accent);
+}
+
+.cr-status-bar.is-error {
+  color: var(--text-error);
+}
+
+.cr-status-bar.is-paused {
+  color: var(--text-warning);
+}
+
+/* ==========================================================================
+   弹窗通用与快速创建
+   ========================================================================== */
+
+.cr-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.cr-modal-footer__hint {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.cr-modal-footer__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cr-quick-create__status {
+  padding: 6px 12px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cr-quick-create__status.is-error {
+  color: var(--text-error);
+}
+
+.cr-quick-create__item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cr-quick-create__candidate-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cr-quick-create__item-desc,
+.cr-quick-create__item-hint {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+/* ==========================================================================
+   局部修改审阅弹窗
+   ========================================================================== */
+
+.cr-patch-modal {
+  max-width: 760px;
+  width: 92vw;
+}
+
+.cr-patch-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  font-size: var(--font-ui-small);
+}
+
+.cr-patch-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.cr-patch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 58vh;
+  overflow-y: auto;
+}
+
+.cr-patch-card {
+  padding: 10px;
+  border-radius: var(--radius-m);
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.cr-patch-card.is-skipped {
+  opacity: 0.72;
+}
+
+.cr-patch-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.cr-patch-card__check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+
+.cr-patch-diff {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.cr-patch-diff__side {
+  padding: 6px 8px;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.cr-patch-diff__side.is-del {
+  background: color-mix(in srgb, var(--color-red) 8%, var(--background-primary));
+}
+
+.cr-patch-diff__side.is-ins {
+  background: color-mix(in srgb, var(--color-green) 8%, var(--background-primary));
+}
+
+.cr-patch-diff__label {
+  display: block;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.cr-patch-diff__side pre {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-text);
+  font-size: var(--font-ui-small);
+}
+
+/* ==========================================================================
+   合并弹窗（宽屏可读，默认折叠编辑与对照）
+   ========================================================================== */
+
+.cr-merge-modal {
+  max-width: 880px;
+  width: 94vw;
+}
+
+.cr-merge-lead {
+  margin-top: 0;
+  color: var(--text-normal);
+}
+
+.cr-merge-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.cr-merge-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-m);
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.cr-merge-choice.is-selected {
+  border-color: var(--interactive-accent);
+}
+
+.cr-merge-choice__label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.cr-merge-choice__name {
+  font-weight: 600;
+}
+
+.cr-merge-choice__path {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  word-break: break-all;
+}
+
+.cr-merge-impact {
+  padding: 10px 12px;
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.cr-merge-impact h4 {
+  margin: 0 0 8px;
+}
+
+.cr-merge-impact__grid {
+  display: grid;
+  grid-template-columns: 140px 1fr;
+  gap: 6px 12px;
+  margin: 0;
+  font-size: var(--font-ui-small);
+}
+
+.cr-merge-impact__grid dt {
+  color: var(--text-muted);
+}
+
+.cr-merge-impact__grid dd {
+  margin: 0;
+}
+
+.cr-merge-impact__links {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  font-size: var(--font-ui-smaller);
+}
+
+.cr-merge-impact__backup {
+  margin: 10px 0 0;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.cr-merge-generating {
+  padding: 20px 0;
+}
+
+.cr-merge-generating__state {
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.cr-merge-generating__hint {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.cr-merge-check {
+  color: var(--text-normal);
+  margin: 0 0 10px;
+}
+
+.cr-merge-conflicts {
+  margin: 0 0 12px;
+  padding-left: 10px;
+  border-left: 2px solid var(--background-modifier-border);
+}
+
+.cr-merge-conflicts h4 {
+  margin: 0 0 4px;
+  font-size: var(--font-ui-small);
+}
+
+.cr-merge-conflicts p {
+  margin: 0 0 4px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.cr-merge-conflicts ul {
+  margin: 0;
+  padding-left: 18px;
+  font-size: var(--font-ui-small);
+}
+
+.cr-merge-details summary {
+  padding: 6px 0;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  cursor: pointer;
+}
+
+.cr-merge-details summary:hover {
+  color: var(--text-normal);
+}
+
+.cr-merge-details[open] summary {
+  margin-bottom: 10px;
+}
+
+.cr-merge-review {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.cr-merge-draft {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cr-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.cr-merge-body-input {
+  width: 100%;
+  font-family: var(--font-text);
+  font-size: var(--font-ui-small);
+  color: var(--text-normal);
+}
+
+.cr-merge-source {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cr-merge-source__tabs {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.cr-merge-source__hint,
+.cr-merge-source__footnote {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.cr-merge-source__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  font-size: var(--font-ui-smaller);
+}
+
+.cr-merge-fact {
+  padding: 1px 4px;
+  border-radius: var(--radius-s);
+  background: color-mix(in srgb, var(--color-orange) 15%, transparent);
+  color: var(--text-normal);
+}
+
+.cr-merge-source__lines {
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 6px 8px;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  font-size: var(--font-ui-smaller);
+}
+
+.cr-merge-source__line {
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding: 1px 4px;
+  border-radius: 2px;
+}
+
+.cr-merge-source__line.is-missing {
+  background: color-mix(in srgb, var(--color-orange) 18%, transparent);
+}
+
+.cr-merge-footer {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.cr-merge-summary {
+  margin: 0;
+  font-size: var(--font-ui-small);
+  color: var(--text-normal);
+}
+
+.cr-merge-footer .cr-modal-footer__actions {
+  justify-content: flex-end;
+}
+
+/* ==========================================================================
+   设置页
+   ========================================================================== */
+
+.cr-settings-advanced {
+  margin: 12px 0;
+  padding: 6px 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+}
+
+.cr-settings-advanced summary {
+  font-weight: 600;
+  cursor: pointer;
+  padding: 4px 0;
+}
+
+.cr-setting-maintenance-row .setting-item-control {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.cr-export-textarea {
+  width: 100%;
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+}
+
+.cr-probe-status {
+  margin-top: 8px;
 }

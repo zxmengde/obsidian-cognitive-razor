@@ -782,7 +782,7 @@ export class CreateExpandWorkflow {
   }
 
   private async buildAbstractCandidates(
-    file: TFile,
+    _file: TFile,
     frontmatter: CRFrontmatter,
     body: string,
     parentLink: string,

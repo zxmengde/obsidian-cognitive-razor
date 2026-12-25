@@ -202,6 +202,22 @@ function withoutResponseBody(details: unknown): Record<string, unknown> {
   return out;
 }
 
+/** 当调用方传入包含 `<system_instructions>` 的整段提示词时，自动拆分为 system + user 以启用协议级系统提示词与缓存。 */
+function normalizePromptMessages(messages: ChatRequest["messages"]): ChatRequest["messages"] {
+  if (messages.length === 0 || messages.some((m) => m.role === "system")) return messages;
+  const first = messages[0];
+  if (first.role !== "user") return messages;
+  const match = first.content.match(/<system_instructions>([\s\S]*?)<\/system_instructions>/);
+  if (!match || !match[1].trim()) return messages;
+  const systemContent = match[1].trim();
+  const restUser = first.content.replace(/<system_instructions>[\s\S]*?<\/system_instructions>/, "").trim();
+  return [
+    { role: "system", content: systemContent },
+    ...(restUser ? [{ role: "user" as const, content: restUser }] : []),
+    ...messages.slice(1),
+  ];
+}
+
 export class LlmClient implements ILlmClient {
   private readonly getSettings: () => PluginSettings;
   private readonly logger: ILogger;
@@ -244,7 +260,8 @@ export class LlmClient implements ILlmClient {
 
     const streaming = settings.enableStreamingKeepalive === true;
     const streamTransport: StreamTransport = settings.streamingTransport === "renderer-fetch" ? "renderer-fetch" : "node-http";
-    const plan = buildChatRequestPlan(provider.apiFormat, request, provider, streaming);
+    const normalizedRequest: ChatRequest = { ...request, messages: normalizePromptMessages(request.messages) };
+    const plan = buildChatRequestPlan(provider.apiFormat, normalizedRequest, provider, streaming);
     if ((provider.apiFormat === "gemini-generative-language" || provider.apiFormat === "anthropic-messages") && plan.contentCount === 0) {
       return err("E101_INVALID_INPUT", `${provider.apiFormat} 至少需要一条非 system 消息`);
     }

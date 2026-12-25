@@ -1,237 +1,233 @@
-import { Plugin } from "obsidian";
-import { PluginRuntime } from "./src/app/plugin-runtime";
-import { SettingsApplication } from "./src/app/settings-application";
-import { SettingsStore } from "./src/data/settings-store";
-import { I18n } from "./src/core/i18n";
-import { ProviderConnection } from "./src/core/provider-connection";
-import type { WorkbenchApplication } from "./src/app/workbench-application";
-import { WorkbenchView, VIEW_TYPE_CR_WORKBENCH } from "./src/ui/svelte/workbench-view";
-import { CRSettingTab } from "./src/ui/svelte/settings-tab";
-import { CommandDispatcher } from "./src/ui/command-dispatcher";
-import { requestWorkbenchFocus } from "./src/ui/workbench-intent";
-import { showError } from "./src/ui/feedback";
-import { removeInjectedStyles } from "./src/ui/injected-styles";
-import { InMemoryExternalCallLedger } from "./src/core/external-call-ledger";
-import { reportHostDiagnostic } from "./src/data/logger";
-import { backupAndClearPluginData } from "./src/data/runtime-data-maintenance";
-import { err } from "./src/types";
-import type { Result } from "./src/types";
-
 /**
- * The Obsidian host stays intentionally small. Settings and entry points are
- * available immediately; operational services are created by ensureRuntime().
+ * Cognitive Razor 插件宿主入口（纯 Obsidian 原生架构）。
+ * 保持极薄：立即注册设置页、视图、状态栏、命令与右键菜单，业务运行时按需懒启动。
  */
+
+import { Notice, Plugin, TFile } from "obsidian";
+import { PluginRuntime, runBackupAndReset } from "./src/runtime";
+import { SettingsStore } from "./src/storage";
+import {
+  CRSettingsTab,
+  QuickCreateModal,
+  StatusBarController,
+  VIEW_TYPE_CR_WORKBENCH,
+  WorkbenchView,
+} from "./src/views";
+
 export default class CognitiveRazorPlugin extends Plugin {
   private settingsStore!: SettingsStore;
-  private settingsApplication!: SettingsApplication;
-  private readonly externalCallLedger = new InMemoryExternalCallLedger();
-
-  private readonly i18n = new I18n();
   private runtime: PluginRuntime | undefined;
   private runtimePromise: Promise<PluginRuntime> | undefined;
+  private statusBar: StatusBarController | undefined;
   private unloading = false;
-  private resettingRuntimeData = false;
+  private resetting = false;
 
   async onload(): Promise<void> {
     this.unloading = false;
     this.settingsStore = new SettingsStore(this);
-    const result = await this.settingsStore.loadSettings();
-    if (!result.ok) {
-      // Keep the store's own explanation (unreadable file, memory preserved)
-      // instead of collapsing it into the generic code description.
-      showError(
-        `${this.i18n.messages.host.settingsLoadFailed}：${result.error.message}`,
-        this.i18n.messages.host.settingsLoadFailed,
-      );
+    const loaded = await this.settingsStore.loadSettings();
+    if (!loaded.ok) {
+      new Notice(`Cognitive Razor 设置加载失败：${loaded.error.message}`);
     }
-    this.settingsApplication = new SettingsApplication({
-      settingsStore: this.settingsStore,
-      providerProbe: new ProviderConnection(this.settingsStore, this.externalCallLedger),
-      rebuildSemanticNote: async (path) => (await this.ensureRuntime()).rebuildSemanticNote(path),
-      ensureSemanticIndex: async () => (await this.ensureRuntime()).getSemanticIndexPort(),
-      resetRuntimeData: () => this.backupAndResetRuntimeData(),
+
+    const rt = await this.ensureRuntime();
+
+    this.addSettingTab(new CRSettingsTab(this.app, this, rt.createSettingsPort()));
+    this.registerView(
+      VIEW_TYPE_CR_WORKBENCH,
+      (leaf) => new WorkbenchView(leaf, rt.createWorkbenchPort()),
+    );
+
+    const statusBarEl = this.addStatusBarItem();
+    this.statusBar = new StatusBarController(statusBarEl, rt.createWorkbenchPort(), () => {
+      void this.openWorkbench();
     });
 
-    this.addSettingTab(new CRSettingTab(this.app, this));
-    this.registerView(VIEW_TYPE_CR_WORKBENCH, (leaf) => new WorkbenchView(leaf, this));
-    new CommandDispatcher(this).registerAllCommands();
+    this.registerCommands(rt);
+    this.registerEditorContextMenu(rt);
   }
 
   async onExternalSettingsChange(): Promise<void> {
-    const result = await this.settingsStore.loadSettings();
-    if (!result.ok) {
-      showError(
-        `${this.i18n.messages.host.externalSettingsInvalid}：${result.error.message}`,
-        this.i18n.messages.host.externalSettingsInvalid,
-      );
+    const res = await this.settingsStore.loadSettings();
+    if (!res.ok) {
+      new Notice(`Cognitive Razor 外部设置格式无效：${res.error.message}`);
     }
   }
 
   async onunload(): Promise<void> {
     this.unloading = true;
-    this.settingsApplication?.dispose?.();
-
-    const initializing = this.runtimePromise;
-    let runtime = this.runtime;
-    try {
-      if (!runtime && initializing) {
-        try {
-          runtime = await initializing;
-        } catch {
-          // ensureRuntime() already released a partially initialized runtime.
-          runtime = undefined;
-        }
-      }
-      if (runtime) {
-        try {
-          await runtime.dispose();
-        } catch (error) {
-          this.reportHostError("Plugin", "运行时收尾失败", error);
-        }
-      }
-    } finally {
-      this.runtime = undefined;
-      this.runtimePromise = undefined;
-      this.removeInjectedStyles();
-    }
-  }
-
-  /** 停用或重载时移除本插件注入的组件样式，下次加载按新代码重新注入。 */
-  private removeInjectedStyles(): void {
-    const documents = new Set<Document>([document]);
-    this.app.workspace.iterateAllLeaves((leaf) => {
-      documents.add(leaf.view.containerEl.ownerDocument);
-    });
-    removeInjectedStyles(documents);
-  }
-
-  getI18n(): I18n {
-    return this.i18n;
-  }
-
-  private async backupAndResetRuntimeData(): Promise<Result<void>> {
-    this.resettingRuntimeData = true;
-    try {
-      // Mounted workbenches own references to this runtime's services. Close
-      // them before disposal so reopening cannot reuse a stopped application.
-      this.app.workspace.detachLeavesOfType(VIEW_TYPE_CR_WORKBENCH);
-      const initializing = this.runtimePromise;
-      if (initializing) {
-        try {
-          await initializing;
-        } catch {
-          // Startup already disposed any partial runtime.
-        }
-      }
-      if (this.runtime) {
-        await this.runtime.dispose();
-      }
-      this.runtime = undefined;
-      this.runtimePromise = undefined;
-      const cleared = await backupAndClearPluginData(
-        this.app.vault,
-        this.manifest.dir ?? "",
-        this.settingsStore.getSettings(),
-      );
-      return cleared;
-    } catch (cause) {
-      return err("E500_INTERNAL_ERROR", "备份并重置运行数据失败", cause);
-    } finally {
-      this.resettingRuntimeData = false;
-    }
-  }
-
-  reportHostError(module: string, message: string, error?: unknown): void {
-    const logger = this.runtime?.logger;
-    if (logger) {
-      const normalized = error instanceof Error
-        ? error
-        : new Error(typeof error === "string" ? error : "Unknown error");
-      logger.error(module, message, normalized);
-      return;
-    }
-    const isSilent = this.settingsStore?.getSettings?.().logLevel === "silent";
-    reportHostDiagnostic(module, message, error, !isSilent);
-  }
-
-  getSettingsApplication(): SettingsApplication {
-    if (!this.settingsApplication) {
-      throw new Error("设置应用尚未就绪");
-    }
-    return this.settingsApplication;
-  }
-
-  async ensureWorkbenchApplication(): Promise<WorkbenchApplication> {
-    const runtime = await this.ensureRuntime();
-    return runtime.getWorkbenchApplication();
+    this.statusBar?.dispose();
+    this.statusBar = undefined;
+    await this.disposeRuntime();
   }
 
   async ensureRuntime(): Promise<PluginRuntime> {
-    if (this.runtime?.isReady) {
-      return this.runtime;
-    }
-    if (this.runtimePromise) {
-      return this.runtimePromise;
-    }
-    if (this.unloading) {
-      throw new Error("插件正在卸载");
-    }
-    if (this.resettingRuntimeData) {
-      throw new Error("插件正在重置运行数据");
-    }
+    if (this.runtime?.isReady) return this.runtime;
+    if (this.runtimePromise) return this.runtimePromise;
+    if (this.unloading) throw new Error("插件正在卸载");
+    if (this.resetting) throw new Error("插件正在重置运行数据");
 
-    const runtime = new PluginRuntime(
-      this.app,
-      this.manifest.dir ?? "",
-      this.settingsStore,
-      this.i18n,
-      this.externalCallLedger,
-    );
-    const initializationRef: { promise?: Promise<PluginRuntime> } = {};
-    const initialization = (async () => {
+    const runtime = new PluginRuntime(this.app, this.manifest.dir ?? "", this.settingsStore, {
+      onResetRequest: () => this.backupAndResetRuntime(),
+      onOpenSettings: () => this.openSettingsTab(),
+    });
+
+    const ref: { promise?: Promise<PluginRuntime> } = {};
+    const promise = (async () => {
       try {
         await runtime.start();
-        if (this.unloading || this.resettingRuntimeData) {
+        if (this.unloading || this.resetting) {
           throw new Error(this.unloading ? "插件正在卸载" : "插件正在重置运行数据");
         }
-        this.settingsApplication?.setLogger(runtime.logger);
         this.runtime = runtime;
         return runtime;
       } catch (error) {
-        this.reportHostError("Plugin", "插件运行时启动失败", error);
         await runtime.dispose();
         throw error;
       } finally {
-        // The promise only coordinates startup. Once it settles, future
-        // callers use the ready runtime (or start a fresh one after failure).
-        if (this.runtimePromise === initializationRef.promise) {
+        if (this.runtimePromise === ref.promise) {
           this.runtimePromise = undefined;
         }
       }
     })();
-    initializationRef.promise = initialization;
-    this.runtimePromise = initialization;
-    return initialization;
+
+    ref.promise = promise;
+    this.runtimePromise = promise;
+    return promise;
+  }
+
+  private async disposeRuntime(): Promise<void> {
+    const pending = this.runtimePromise;
+    let rt = this.runtime;
+    if (!rt && pending) {
+      try { rt = await pending; } catch { rt = undefined; }
+    }
+    if (rt) {
+      await rt.dispose();
+    }
+    this.runtime = undefined;
+    this.runtimePromise = undefined;
+  }
+
+  private async backupAndResetRuntime() {
+    this.resetting = true;
+    try {
+      this.app.workspace.detachLeavesOfType(VIEW_TYPE_CR_WORKBENCH);
+      return await runBackupAndReset(
+        this.app,
+        this.manifest.dir ?? "",
+        this.settingsStore,
+        () => this.disposeRuntime(),
+      );
+    } finally {
+      this.resetting = false;
+    }
+  }
+
+  private openSettingsTab(): void {
+    const settingApi = (this.app as unknown as {
+      setting?: { open(): void; openTabById(id: string): void };
+    }).setting;
+    settingApi?.open();
+    settingApi?.openTabById(this.manifest.id);
   }
 
   async openWorkbench(): Promise<void> {
     const { workspace } = this.app;
-    // Opening the workbench is an explicit "I want to type" action, so the
-    // cursor goes to the concept input. Restored leaves never come through here.
-    const focusAfterOpen = () => requestWorkbenchFocus();
     const existing = workspace.getLeavesOfType(VIEW_TYPE_CR_WORKBENCH);
     if (existing.length > 0) {
       workspace.revealLeaf(existing[0]);
-      focusAfterOpen();
       return;
     }
-
     const leaf = workspace.getRightLeaf(false);
     if (!leaf) {
-      throw new Error("无法创建 Cognitive Razor 工作台视图");
+      new Notice("无法创建 Cognitive Razor 工作台视图");
+      return;
     }
     await leaf.setViewState({ type: VIEW_TYPE_CR_WORKBENCH, active: true });
     workspace.revealLeaf(leaf);
-    focusAfterOpen();
+  }
+
+  private registerCommands(rt: PluginRuntime): void {
+    const wbPort = rt.createWorkbenchPort();
+
+    this.addCommand({
+      id: "open-workbench",
+      name: "打开工作台",
+      callback: () => { void this.openWorkbench(); },
+    });
+
+    this.addCommand({
+      id: "quick-create",
+      name: "快速新建概念",
+      callback: () => { new QuickCreateModal(this.app, wbPort).open(); },
+    });
+
+    this.addCommand({
+      id: "expand-current-note",
+      name: "拓展当前笔记",
+      checkCallback: (checking) => {
+        const file = this.app.workspace.getActiveFile();
+        if (!file || !rt.notesStore.getCruidByPath(file.path)) return false;
+        if (!checking) {
+          void this.openWorkbench();
+        }
+        return true;
+      },
+    });
+
+    this.addCommand({
+      id: "verify-current-note",
+      name: "核查当前笔记",
+      checkCallback: (checking) => {
+        const file = this.app.workspace.getActiveFile();
+        if (!file || !rt.notesStore.getCruidByPath(file.path)) return false;
+        if (!checking) {
+          void wbPort.startVerify(file).then((res) => {
+            new Notice(res.ok ? `已开始核查「${file.basename}」` : `核查失败：${res.error.message}`);
+          });
+        }
+        return true;
+      },
+    });
+
+    this.addCommand({
+      id: "generate-cards",
+      name: "生成记忆卡片",
+      checkCallback: (checking) => {
+        const file = this.app.workspace.getActiveFile();
+        if (!file || !rt.notesStore.getCruidByPath(file.path)) return false;
+        if (!checking) {
+          void wbPort.startCards(file).then((res) => {
+            new Notice(res.ok ? `已入队「${file.basename}」记忆卡片生成` : `生成卡片失败：${res.error.message}`);
+          });
+        }
+        return true;
+      },
+    });
+  }
+
+  private registerEditorContextMenu(rt: PluginRuntime): void {
+    const wbPort = rt.createWorkbenchPort();
+    this.registerEvent(
+      this.app.workspace.on("file-menu", (menu, file) => {
+        if (!(file instanceof TFile) || !rt.notesStore.getCruidByPath(file.path)) return;
+        menu.addSeparator();
+        menu.addItem((item) =>
+          item.setTitle("Cognitive Razor：事实核查").setIcon("check-circle").onClick(() => {
+            void wbPort.startVerify(file).then((res) => {
+              new Notice(res.ok ? `已开始核查「${file.basename}」` : `核查失败：${res.error.message}`);
+            });
+          }),
+        );
+        menu.addItem((item) =>
+          item.setTitle("Cognitive Razor：生成记忆卡片").setIcon("layers").onClick(() => {
+            void wbPort.startCards(file).then((res) => {
+              new Notice(res.ok ? `已入队「${file.basename}」记忆卡片生成` : `生成卡片失败：${res.error.message}`);
+            });
+          }),
+        );
+      }),
+    );
   }
 }

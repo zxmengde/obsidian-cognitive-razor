@@ -1,0 +1,912 @@
+/**
+ * Cognitive Razor 运行时总装配层。
+ * 统一连接 src/llm、src/storage、src/content、src/workflows，
+ * 并向 src/views 暴露简洁的 SettingsPort 与 WorkbenchPort 门面。
+ */
+
+import { readdir } from "node:fs/promises";
+import path from "node:path";
+import { MarkdownView, Notice, TFile, normalizePath, type App, type EventRef, type Plugin } from "obsidian";
+import {
+  PromptService,
+  applyPatchesAtomically,
+  buildSemanticIndexText,
+  getDefineResponseFormat,
+  getMergeResponseFormat,
+  getPatchResponseFormat,
+  getTagResponseFormat,
+  getWritePhaseResponseFormat,
+  locatePatches,
+  parseVerifyIssues,
+  previewPatchedContent,
+  renderStructuredFields,
+  scanRedlinks,
+  setIssueCheckedInText,
+  toggleIssueChecked,
+  validateDefineOutput,
+  validateMergeOutput,
+  validatePatchOutput,
+  validateTagOutput,
+  validateWriteStageOutput,
+} from "./content";
+import { LlmClient } from "./llm";
+import { FIELD_HEADINGS, getWriteStages } from "./shared/stages";
+import type {
+  CRFrontmatter,
+  CRType,
+  ConfirmedConcept,
+  DuplicateMergeDraft,
+  DuplicateMergeImpact,
+  DuplicateMergeOperation,
+  DuplicateMergePhase,
+  DuplicateMergePreview,
+  ExpandCandidate,
+  PatchPreviewItem,
+  PluginSettings,
+  ProviderConfig,
+  ProviderProbeResult,
+  QueueSnapshot,
+  RedlinkCandidate,
+  Result,
+  TaskType,
+  VectorMaintenanceReport,
+  VerifyIssue,
+  WriteTaskStageId,
+} from "./shared/types";
+import { err, formatConceptName, ok, parseConceptName } from "./shared/utils";
+import {
+  DuplicateStore,
+  Logger,
+  NotesStore,
+  SettingsStore,
+  VectorStore,
+  backupAndResetData,
+  createAncestorLookup,
+} from "./storage";
+import type {
+  ActiveNoteInfo,
+  BackupResetResult,
+  ConfirmCreateResult,
+  DuplicatePairView,
+  ExpandConfirmResult,
+  MergeDraftStatus,
+  MergeReviewResult,
+  PatchApplyResult,
+  RedlinkBatchResult,
+  SettingsPort,
+  TaskAvailability,
+  VectorActionResult,
+  VerifyFixResult,
+  WorkbenchPort,
+} from "./views";
+import {
+  CreateExpandWorkflow,
+  DuplicateMergeEngine,
+  MERGE_DRAFTS_RELATIVE_DIR,
+  TaskQueue,
+  VerifyCardsWorkflow,
+  analyzeMergeReview,
+  type PatchPort,
+  type PromptBuilderPort,
+  type RendererPort,
+  type SchemaValidatorPort,
+} from "./workflows";
+
+const FRONTMATTER_REGEX = /^---(?:\r\n|\n|\r)[\s\S]*?(?:\r\n|\n|\r)[ \t]*---[ \t]*(?:(?:\r\n|\n|\r)|$)/;
+
+function resolvePluginAbsDir(app: App, manifestDir: string): string {
+  const adapter = app.vault.adapter as { getBasePath?: () => string };
+  const vaultBase = typeof adapter.getBasePath === "function" ? adapter.getBasePath() : process.cwd();
+  return path.isAbsolute(manifestDir) ? manifestDir : path.join(vaultBase, manifestDir);
+}
+
+function buildEmbeddingProfile(settings: PluginSettings): { profile: string; model: string; dimensions?: number } {
+  const indexCfg = settings.taskModels.index;
+  const providerId = indexCfg.providerId.trim() || settings.defaultProviderId.trim();
+  const provider = providerId ? settings.providers[providerId] : undefined;
+  const model = indexCfg.model.trim() || provider?.defaultEmbedModel?.trim() || "";
+  const dimensions = indexCfg.parameters?.embeddingDimension === null
+    ? undefined
+    : (indexCfg.parameters?.embeddingDimension ?? provider?.parameters?.embeddingDimension);
+  const baseUrl = (provider?.baseUrl ?? "").trim().replace(/\/+$/, "");
+  const format = provider?.embeddingApiFormat ?? "disabled";
+  const profile = `${providerId}|${format}|${baseUrl}|${model}|${dimensions ?? ""}`;
+  return { profile, model, dimensions };
+}
+
+function mergeBodySections(
+  existingBody: string,
+  type: CRType,
+  stageId: WriteTaskStageId,
+  renderedSection: string,
+): string {
+  const stage = getWriteStages(type).find((s) => s.id === stageId);
+  if (!stage || !renderedSection.trim()) return existingBody;
+
+  const stageHeadings = new Set(stage.fields.map((f) => FIELD_HEADINGS[f] ?? f));
+  const lines = existingBody.replace(/\r\n/g, "\n").split("\n");
+  const kept: string[] = [];
+  let skipping = false;
+  for (const line of lines) {
+    const h2 = /^##[ \t]+(.+?)[ \t]*$/.exec(line);
+    if (h2) {
+      skipping = stageHeadings.has(h2[1].trim());
+    }
+    if (!skipping) kept.push(line);
+  }
+  const base = kept.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd();
+  const addition = renderedSection.trim();
+  if (!base) return `${addition}\n`;
+  return `${base}\n\n${addition}\n`;
+}
+
+export class PluginRuntime {
+  readonly pluginAbsDir: string;
+  readonly logger: Logger;
+  readonly llm: LlmClient;
+  readonly notesStore: NotesStore;
+  readonly vectorStore: VectorStore;
+  readonly duplicateStore: DuplicateStore;
+  readonly promptService: PromptService;
+  readonly queue: TaskQueue;
+  readonly createExpand: CreateExpandWorkflow;
+  readonly verifyCards: VerifyCardsWorkflow;
+  readonly mergeEngine: DuplicateMergeEngine;
+
+  private readonly unsubs: Array<() => void> = [];
+  private readonly eventRefs: EventRef[] = [];
+  private readonly mergeDraftCache = new Map<string, DuplicateMergePreview>();
+  private readonly onResetRequest: () => Promise<Result<BackupResetResult>>;
+  private readonly onOpenSettings: () => void;
+  private ready = false;
+  private disposed = false;
+
+  constructor(
+    private readonly app: App,
+    manifestDir: string,
+    readonly settingsStore: SettingsStore,
+    callbacks: {
+      onResetRequest: () => Promise<Result<BackupResetResult>>;
+      onOpenSettings: () => void;
+    },
+  ) {
+    this.pluginAbsDir = resolvePluginAbsDir(app, manifestDir);
+    this.onResetRequest = callbacks.onResetRequest;
+    this.onOpenSettings = callbacks.onOpenSettings;
+
+    const initialSettings = settingsStore.getSettings();
+    this.logger = new Logger(this.pluginAbsDir, { level: initialSettings.logLevel });
+    this.llm = new LlmClient({
+      getSettings: () => settingsStore.getSettings(),
+      logger: this.logger,
+    });
+    this.notesStore = new NotesStore(app);
+
+    const embedInfo = buildEmbeddingProfile(initialSettings);
+    this.vectorStore = new VectorStore(this.pluginAbsDir, {
+      profile: embedInfo.profile,
+      model: embedInfo.model,
+      dimensions: embedInfo.dimensions,
+      logger: this.logger,
+    });
+    this.duplicateStore = new DuplicateStore(this.pluginAbsDir, {
+      getThreshold: () => settingsStore.getSettings().similarityThreshold,
+      getAncestorIds: createAncestorLookup(app, this.notesStore),
+      logger: this.logger,
+    });
+    this.promptService = new PromptService({ pluginDir: this.pluginAbsDir });
+    this.queue = new TaskQueue({
+      pluginDir: this.pluginAbsDir,
+      settingsStore,
+      logger: this.logger,
+    });
+
+    const promptBuilder = this.createPromptBuilderPort();
+    const schemaValidator = this.createSchemaValidatorPort();
+    const renderer = this.createRendererPort();
+    const patchPort = this.createPatchPort();
+
+    this.createExpand = new CreateExpandWorkflow({
+      app,
+      settingsStore,
+      notesStore: this.notesStore,
+      vectorStore: this.vectorStore,
+      duplicateStore: this.duplicateStore,
+      llm: this.llm,
+      queue: this.queue,
+      promptBuilder,
+      schemaValidator,
+      renderer,
+      logger: this.logger,
+      getEmbeddingProfile: () => buildEmbeddingProfile(settingsStore.getSettings()).profile,
+    });
+
+    this.verifyCards = new VerifyCardsWorkflow({
+      app,
+      settingsStore,
+      notesStore: this.notesStore,
+      llm: this.llm,
+      queue: this.queue,
+      promptBuilder,
+      schemaValidator,
+      patchPort,
+      logger: this.logger,
+      reindexNote: (filePath) => this.createExpand.reindexNote(filePath),
+      onPromotionFailed: (title) => {
+        new Notice(`「${title}」状态未能自动改为常青，请手动更新 frontmatter，记忆卡片任务仍会继续生成。`);
+      },
+    });
+    this.createExpand.setAutoVerifyHandler((file) => this.verifyCards.startVerify(file));
+
+    this.mergeEngine = new DuplicateMergeEngine({
+      pluginDir: this.pluginAbsDir,
+      app,
+      settingsStore,
+      notesStore: this.notesStore,
+      vectorStore: this.vectorStore,
+      duplicateStore: this.duplicateStore,
+      llm: this.llm,
+      queue: this.queue,
+      promptBuilder,
+      schemaValidator,
+      logger: this.logger,
+      canReindex: () => {
+        const s = settingsStore.getSettings();
+        if (!s.enableSemanticIndexing) return ok(undefined);
+        const resolved = this.llm.resolveTaskConfig(s, "index");
+        return resolved.ok ? ok(undefined) : resolved;
+      },
+      reindexNote: (filePath) => this.createExpand.reindexNote(filePath),
+      onBackgroundReindexError: (filePath) => {
+        new Notice(`合并已完成，但后台刷新「${path.basename(filePath)}」向量索引失败，可在设置页手动补齐。`);
+      },
+    });
+  }
+
+  get isReady(): boolean {
+    return this.ready && !this.disposed;
+  }
+
+  async start(): Promise<void> {
+    if (this.ready || this.disposed) return;
+
+    this.notesStore.start();
+    const promptsRes = await this.promptService.preload();
+    if (!promptsRes.ok) {
+      this.logger.warn("PluginRuntime", promptsRes.error.message);
+    }
+    const vecRes = await this.vectorStore.load();
+    if (!vecRes.ok) {
+      this.logger.warn("PluginRuntime", `向量索引加载警告: ${vecRes.error.message}`);
+    }
+    await this.duplicateStore.load();
+    await this.mergeEngine.initialize();
+    await this.loadMergeDraftCache();
+    await this.queue.initialize();
+
+    this.unsubs.push(
+      this.settingsStore.subscribe((next) => {
+        this.logger.setLevel(next.logLevel);
+        const info = buildEmbeddingProfile(next);
+        void this.vectorStore.reconfigure(info.profile, info.model, info.dimensions);
+      }),
+      this.notesStore.subscribeChange(() => {
+        this.duplicateStore.refreshHierarchy();
+      }),
+      this.queue.subscribe((snap) => {
+        for (const task of snap.tasks) {
+          if (task.stageId === "merge" && task.state === "completed") {
+            void this.refreshMergeDraftForPair(task.nodeId);
+          }
+        }
+      }),
+    );
+
+    const delRef = this.app.vault.on("delete", (file) => {
+      if (!(file instanceof TFile)) return;
+      const cruid = this.notesStore.getCruidByPath(file.path);
+      if (cruid) {
+        void this.vectorStore.delete(cruid);
+        void this.duplicateStore.removePairsByNodeId(cruid);
+      }
+    });
+    this.eventRefs.push(delRef);
+
+    this.ready = true;
+    this.logger.info("PluginRuntime", "Cognitive Razor 运行时已就绪");
+  }
+
+  async dispose(): Promise<void> {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.ready = false;
+
+    for (const unsub of this.unsubs) {
+      try { unsub(); } catch { /* ignore */ }
+    }
+    this.unsubs.length = 0;
+
+    for (const ref of this.eventRefs) {
+      try { this.app.vault.offref(ref); } catch { /* ignore */ }
+    }
+    this.eventRefs.length = 0;
+
+    this.mergeEngine.dispose();
+    this.queue.dispose();
+    this.llm.dispose();
+    this.vectorStore.dispose();
+    this.notesStore.dispose();
+    await this.logger.dispose();
+  }
+
+  private async loadMergeDraftCache(): Promise<void> {
+    const dir = path.join(this.pluginAbsDir, MERGE_DRAFTS_RELATIVE_DIR);
+    try {
+      const files = await readdir(dir);
+      for (const name of files) {
+        if (!name.endsWith(".json")) continue;
+        const pairId = name.slice(0, -5);
+        await this.refreshMergeDraftForPair(pairId);
+      }
+    } catch {
+      // 草稿目录尚未创建
+    }
+  }
+
+  private async refreshMergeDraftForPair(pairId: string): Promise<void> {
+    const draftRes = await this.mergeEngine.loadMergeDraft(pairId);
+    if (!draftRes.ok || !draftRes.value) return;
+    const draft = draftRes.value;
+    const pair = this.duplicateStore.getPair(pairId);
+    const canonFile = this.notesStore.getFileByCruid(draft.canonicalNodeId);
+    const redFile = this.notesStore.getFileByCruid(draft.redundantNodeId);
+    if (!pair || !canonFile || !redFile) return;
+    const [canonRead, redRead, impact] = await Promise.all([
+      this.notesStore.readNote(canonFile),
+      this.notesStore.readNote(redFile),
+      this.mergeEngine.previewImpact(pairId, draft.canonicalNodeId),
+    ]);
+    if (!canonRead.ok || !redRead.ok) return;
+    const preview: DuplicateMergePreview = {
+      pairId,
+      type: pair.type,
+      similarity: pair.similarity,
+      canonical: {
+        nodeId: draft.canonicalNodeId,
+        path: canonFile.path,
+        content: canonRead.value.raw,
+        contentHash: draft.canonicalContentHash,
+        frontmatter: canonRead.value.frontmatter,
+      },
+      redundant: {
+        nodeId: draft.redundantNodeId,
+        path: redFile.path,
+        content: redRead.value.raw,
+        contentHash: draft.redundantContentHash,
+        frontmatter: redRead.value.frontmatter,
+      },
+      linkRepairPlan: {
+        entries: [],
+        replacementCount: impact.ok ? impact.value.linkReplacements : 0,
+        skipped: impact.ok ? impact.value.ambiguousLinks : [],
+      },
+      draft,
+    };
+    this.mergeDraftCache.set(pairId, preview);
+  }
+
+  private createPromptBuilderPort(): PromptBuilderPort {
+    return {
+      buildDefine: (rawInput) => this.promptService.renderSync("base/operations/define", { CTX_INPUT: rawInput }),
+      buildTag: (ctx) => {
+        const meta = `概念名称: ${ctx.name}\n类型: ${ctx.type}${ctx.coreDefinition ? `\n核心定义: ${ctx.coreDefinition}` : ""}`;
+        return this.promptService.renderSync("base/operations/tag", { CTX_META: meta });
+      },
+      buildWriteStage: (stage, ctx) => {
+        const conceptTitle = formatConceptName(ctx.concept.name);
+        const parentsLine = ctx.concept.parents.length > 0 ? `\n父概念: ${ctx.concept.parents.join(", ")}` : "";
+        const defLine = ctx.concept.coreDefinition ? `\n核心定义: ${ctx.concept.coreDefinition}` : "";
+        const meta = `概念名称: ${conceptTitle}\n类型: ${ctx.concept.type}${parentsLine}${defLine}`;
+        const vaultParts: string[] = [];
+        if (ctx.vaultContext?.parentSummaries?.length) {
+          const lines = ctx.vaultContext.parentSummaries.map((p) => {
+            const parts = [p.definition ? `【定义】${p.definition}` : "", p.boundary ? `【边界】${p.boundary}` : ""].filter(Boolean);
+            return `- ${p.name}：\n${parts.join("\n")}`;
+          });
+          vaultParts.push(`直属父节点口径（请承接范围并避免重复展开）：\n${lines.join("\n")}`);
+        }
+        if (ctx.vaultContext?.siblingNames?.length) {
+          vaultParts.push(`同类型已有节点（引用时优先沿用既有规范名）：${ctx.vaultContext.siblingNames.join("、")}`);
+        }
+        const vaultContextBlock = stage.id === "core" && vaultParts.length > 0
+          ? `<vault_context>\n${vaultParts.join("\n\n")}\n</vault_context>`
+          : undefined;
+        return this.promptService.renderSync(
+          stage.promptTemplateKey,
+          { CTX_META: meta, CTX_PREVIOUS: ctx.existingBody ?? "" },
+          ["CTX_PREVIOUS"],
+          vaultContextBlock,
+        );
+      },
+      buildVerify: (ctx) => {
+        const meta = `概念名称: ${ctx.title}\n类型: ${ctx.type}`;
+        return this.promptService.renderSync("base/operations/verify", { CTX_META: meta, CTX_CURRENT: ctx.body });
+      },
+      buildVerifyFix: (ctx) => {
+        const formatted = ctx.issues.map((issue, idx) => `${idx + 1}. ${issue.title}\n${issue.rawBlock}`).join("\n\n");
+        return this.promptService.renderSync("base/operations/verify-fix", { CTX_BODY: ctx.body, CTX_ISSUES: formatted });
+      },
+      buildRevise: (ctx) => {
+        return this.promptService.renderSync("base/operations/revise", {
+          CTX_BODY: ctx.body,
+          CTX_INSTRUCTION: ctx.instruction,
+        });
+      },
+      buildCards: (ctx) => {
+        return this.promptService.renderSync("base/operations/cards", { CTX_CURRENT: ctx.body });
+      },
+      buildMerge: (ctx) => {
+        const payload = JSON.stringify({
+          type: ctx.type,
+          sectionOrder: ctx.sectionOrder,
+          canonical: {
+            nodeId: ctx.canonical.nodeId,
+            path: ctx.canonical.path,
+            frontmatter: ctx.canonical.frontmatter,
+            content: ctx.canonical.content,
+          },
+          redundant: {
+            nodeId: ctx.redundant.nodeId,
+            path: ctx.redundant.path,
+            frontmatter: ctx.redundant.frontmatter,
+            content: ctx.redundant.content,
+          },
+        }, null, 2);
+        return this.promptService.renderSync("base/operations/merge", { CTX_CURRENT: payload });
+      },
+    };
+  }
+
+  private createSchemaValidatorPort(): SchemaValidatorPort {
+    return {
+      getSchema: (key) => {
+        if (key === "define") return getDefineResponseFormat();
+        if (key === "tag") return getTagResponseFormat();
+        if (key === "verify-fix") return getPatchResponseFormat("verify_fix_patches");
+        if (key === "revise") return getPatchResponseFormat("revise_patches");
+        if (key === "merge") return getMergeResponseFormat();
+        const parts = key.split(":");
+        if (parts.length === 2) {
+          const res = getWritePhaseResponseFormat(parts[0] as CRType, parts[1] as WriteTaskStageId);
+          return res.ok ? res.value : undefined;
+        }
+        return undefined;
+      },
+      validate: <T = Record<string, unknown>>(key: string, rawJson: string): Result<T> => {
+        if (key === "define") return validateDefineOutput(rawJson) as Result<T>;
+        if (key === "tag") return validateTagOutput(rawJson) as Result<T>;
+        if (key === "verify-fix" || key === "revise") return validatePatchOutput(rawJson) as Result<T>;
+        if (key === "merge") return validateMergeOutput(rawJson) as Result<T>;
+        const parts = key.split(":");
+        if (parts.length === 2) {
+          return validateWriteStageOutput(parts[0] as CRType, parts[1] as WriteTaskStageId, rawJson) as Result<T>;
+        }
+        return err("E101_INVALID_INPUT", `未知 Schema 键: ${key}`);
+      },
+    };
+  }
+
+  private createRendererPort(): RendererPort {
+    return {
+      renderStageFields: (type, stageId, data, options) => {
+        const stage = getWriteStages(type).find((s) => s.id === stageId);
+        const filtered: Record<string, unknown> = {};
+        for (const field of stage ? stage.fields : Object.keys(data)) {
+          if (Object.hasOwn(data, field)) filtered[field] = data[field];
+        }
+        const scheme = options?.directoryScheme ?? this.settingsStore.getSettings().directoryScheme;
+        return renderStructuredFields({ type, fields: filtered, directoryScheme: scheme });
+      },
+      mergeStageBody: (existingBody, type, stageId, renderedSection) => {
+        return mergeBodySections(existingBody, type, stageId, renderedSection);
+      },
+      stripForEmbedding: (rawContent) => {
+        const body = rawContent.replace(FRONTMATTER_REGEX, "");
+        return buildSemanticIndexText({ name: "", type: "domain" }, body);
+      },
+    };
+  }
+
+  private createPatchPort(): PatchPort {
+    return {
+      anchorPatches: (rawContent, rawPatches) => locatePatches(rawContent, rawPatches),
+      applyPatches: (rawContent, expectedSnapshot, patches, issues) => {
+        if (rawContent !== expectedSnapshot) {
+          return err("E321_MERGE_CONTENT_CHANGED", "笔记在生成修改建议后已被修改，未写入；请重新生成。");
+        }
+        const selected = patches.filter((p) => p.applicable && p.selected);
+        if (selected.length === 0) {
+          return ok({ nextContent: rawContent, appliedCount: 0, resolvedIssueLines: [] });
+        }
+        const resolvedIndices = Array.from(
+          new Set(selected.map((p) => p.patch.issueIndex).filter((n): n is number => typeof n === "number")),
+        );
+        let nextContent = previewPatchedContent(rawContent, patches);
+        const resolvedIssueLines: number[] = [];
+        for (const issueIdx of resolvedIndices) {
+          const updated = setIssueCheckedInText(nextContent, issueIdx, true);
+          if (updated !== null) {
+            nextContent = updated;
+            const match = issues?.find((i) => i.index === issueIdx);
+            if (match) resolvedIssueLines.push(match.line);
+          }
+        }
+        return ok({ nextContent, appliedCount: selected.length, resolvedIssueLines });
+      },
+    };
+  }
+
+  // ============================================================================
+  // UI 门面工厂
+  // ============================================================================
+
+  createSettingsPort(): SettingsPort {
+    return {
+      getSettings: () => this.settingsStore.getSettings(),
+      updateSettings: (patch) => this.settingsStore.updateSettings(patch),
+      replaceSettings: (next) => this.settingsStore.replaceSettings(next),
+      subscribeSettings: (listener) => this.settingsStore.subscribe(listener),
+      probeProvider: (provider: ProviderConfig, modelOverride?: string): Promise<ProviderProbeResult> =>
+        this.llm.probe(provider, modelOverride),
+      exportPublicSettings: () => this.settingsStore.exportPublicSettings(),
+      backupAndReset: () => this.onResetRequest(),
+      scanVectorMaintenance: async (): Promise<Result<VectorMaintenanceReport>> => {
+        const notes = this.notesStore.listKnowledgeFiles();
+        const eligible = notes.filter((n) => n.frontmatter.status === "draft" || n.frontmatter.status === "evergreen");
+        const validUids = new Set(eligible.map((n) => n.cruid));
+        const meta = this.vectorStore.getMeta();
+        const indexedUids = new Set((meta?.entries ?? []).map((e) => e.uid));
+        const missingNotes = eligible
+          .filter((n) => !indexedUids.has(n.cruid))
+          .map((n) => ({ uid: n.cruid, path: n.file.path, name: n.frontmatter.name, type: n.frontmatter.type }));
+        const staleEntries = (meta?.entries ?? []).filter((e) => !validUids.has(e.uid)).length;
+        const legacyFiles = await this.vectorStore.listLegacyVectorFiles();
+        return ok({
+          indexedEntries: this.vectorStore.getEntryCount(),
+          missingNotes,
+          staleEntries,
+          legacyFilesPendingMigration: legacyFiles.length,
+        });
+      },
+      rebuildVectors: async (): Promise<Result<VectorActionResult>> => {
+        const res = await this.createExpand.rebuildAllVectors();
+        if (!res.ok) return res;
+        return ok({
+          indexed: res.value.indexed,
+          skipped: res.value.reused + res.value.skipped,
+          failed: res.value.failed.length,
+        });
+      },
+      backfillVectors: async (): Promise<Result<VectorActionResult>> => {
+        const res = await this.createExpand.backfillMissingVectors();
+        if (!res.ok) return res;
+        return ok({
+          indexed: res.value.indexed,
+          skipped: res.value.reused + res.value.skipped,
+          failed: res.value.failed.length,
+        });
+      },
+      cleanupLegacyVectors: async (): Promise<Result<VectorActionResult>> => {
+        const res = await this.vectorStore.cleanupLegacyVectorFiles();
+        if (!res.ok) return res;
+        return ok({ indexed: 0, skipped: 0, failed: 0, removed: res.value });
+      },
+      reindexSingleNote: async (notePath: string): Promise<Result<VectorActionResult>> => {
+        const res = await this.createExpand.reindexNote(normalizePath(notePath));
+        if (!res.ok) return res;
+        return ok({
+          indexed: res.value.indexed ? 1 : 0,
+          skipped: res.value.skipped || res.value.reused ? 1 : 0,
+          failed: 0,
+        });
+      },
+    };
+  }
+
+  createWorkbenchPort(): WorkbenchPort {
+    return {
+      defineConcept: (input, signal) => this.createExpand.defineConcept(input, signal),
+      confirmCreate: async (concept: ConfirmedConcept): Promise<Result<ConfirmCreateResult>> => {
+        const res = await this.createExpand.confirmCreate(concept);
+        if (!res.ok) return res;
+        return ok({ file: res.value.file, title: formatConceptName(concept.name) });
+      },
+
+      getRedlinks: (): RedlinkCandidate[] => {
+        return scanRedlinks(this.app, this.settingsStore.getSettings().directoryScheme).items;
+      },
+      subscribeRedlinks: (listener) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const schedule = (): void => {
+          if (timer !== undefined) clearTimeout(timer);
+          timer = setTimeout(() => {
+            timer = undefined;
+            listener();
+          }, 500);
+        };
+        const ref = this.app.metadataCache.on("resolved", schedule);
+        return () => {
+          if (timer !== undefined) clearTimeout(timer);
+          this.app.metadataCache.offref(ref);
+        };
+      },
+      batchCreateRedlinks: async (items): Promise<Result<RedlinkBatchResult>> => {
+        const all = scanRedlinks(this.app, this.settingsStore.getSettings().directoryScheme).items;
+        const byId = new Map(all.map((c) => [c.id, c]));
+        const succeededIds: string[] = [];
+        const failed: Array<{ id: string; message: string }> = [];
+
+        for (const item of items) {
+          const candidate = byId.get(item.id);
+          if (!candidate) {
+            failed.push({ id: item.id, message: "红链已不存在" });
+            continue;
+          }
+          const parsedName = parseConceptName(candidate.displayName);
+          const concept: ConfirmedConcept = {
+            type: item.type,
+            name: parsedName,
+            coreDefinition: "",
+            source: "redlink",
+            parents: [],
+            targetPath: candidate.targetPath,
+          };
+          const res = await this.createExpand.confirmCreate(concept);
+          if (res.ok) {
+            succeededIds.push(item.id);
+          } else {
+            failed.push({ id: item.id, message: res.error.message });
+            if (res.error.code === "E102_CONFIG_ERROR" || res.error.code === "E310_INVALID_STATE") {
+              break;
+            }
+          }
+        }
+        return ok({ succeededIds, failed });
+      },
+
+      getActiveFile: () => this.app.workspace.getActiveFile(),
+      getNoteInfo: async (file: TFile): Promise<ActiveNoteInfo> => {
+        const read = await this.notesStore.readNote(file);
+        if (!read.ok) {
+          return { file, path: file.path, isKnowledgeNote: false };
+        }
+        const fm: CRFrontmatter = read.value.frontmatter;
+        return {
+          file,
+          path: file.path,
+          isKnowledgeNote: true,
+          cruid: fm.cruid,
+          title: fm.name,
+          type: fm.type,
+          status: fm.status,
+          raw: read.value.raw,
+        };
+      },
+      subscribeActiveFile: (listener) => {
+        const emit = (): void => listener(this.app.workspace.getActiveFile());
+        const r1 = this.app.workspace.on("active-leaf-change", emit);
+        const r2 = this.app.workspace.on("file-open", emit);
+        return () => {
+          this.app.workspace.offref(r1);
+          this.app.workspace.offref(r2);
+        };
+      },
+      subscribeNotesChange: (listener) => this.notesStore.subscribeChange(listener),
+      openFile: async (filePath: string) => {
+        await this.app.workspace.openLinkText(filePath, "", false);
+      },
+      openSettings: () => this.onOpenSettings(),
+
+      getExpandCandidates: (file) => this.createExpand.buildExpandCandidates(file),
+      confirmExpand: async (candidates: ExpandCandidate[]): Promise<Result<ExpandConfirmResult>> => {
+        const results = await this.createExpand.confirmExpand(candidates);
+        let succeeded = 0;
+        const failed: Array<{ name: string; message: string }> = [];
+        for (const item of results) {
+          if (item.result.ok) {
+            succeeded += 1;
+          } else {
+            failed.push({ name: formatConceptName(item.candidate.name), message: item.result.error.message });
+          }
+        }
+        return ok({ succeeded, failed });
+      },
+
+      getVerifyIssues: async (file: TFile): Promise<VerifyIssue[]> => {
+        try {
+          const raw = await this.app.vault.cachedRead(file);
+          return parseVerifyIssues(raw);
+        } catch {
+          return [];
+        }
+      },
+      toggleVerifyIssue: (file, idx, checked) => toggleIssueChecked(this.app, file, idx, checked),
+      jumpToVerifyIssue: async (file: TFile, issue: VerifyIssue) => {
+        const leaf = this.app.workspace.getLeaf(false);
+        await leaf.openFile(file);
+        const view = leaf.view;
+        if (view instanceof MarkdownView && view.editor) {
+          const line = Math.max(0, (issue.targetLine ?? issue.line) - 1);
+          view.editor.setCursor({ line, ch: 0 });
+          view.editor.scrollIntoView({ from: { line, ch: 0 }, to: { line, ch: 0 } }, true);
+        }
+      },
+      generateVerifyFix: async (file: TFile, issues: VerifyIssue[]): Promise<Result<VerifyFixResult>> => {
+        const expectedRaw = await this.app.vault.read(file);
+        const res = await this.verifyCards.generateVerifyFixPatches(file, issues);
+        if (!res.ok) return res;
+        return ok({ expectedRaw, items: res.value });
+      },
+      generateRevise: async (file: TFile, instruction: string): Promise<Result<VerifyFixResult>> => {
+        const expectedRaw = await this.app.vault.read(file);
+        const res = await this.verifyCards.generateRevisePatches(file, instruction);
+        if (!res.ok) return res;
+        return ok({ expectedRaw, items: res.value });
+      },
+      applyPatches: async (
+        file: TFile,
+        expectedRaw: string,
+        items: PatchPreviewItem[],
+        markVerifyIndices?: number[],
+      ): Promise<Result<PatchApplyResult>> => {
+        const res = await applyPatchesAtomically(this.app, file, expectedRaw, items, markVerifyIndices);
+        if (!res.ok) return res;
+        if (res.value.appliedCount > 0 && this.settingsStore.getSettings().enableSemanticIndexing) {
+          void this.createExpand.reindexNote(file.path);
+        }
+        return ok({
+          appliedCount: res.value.appliedCount,
+          skippedCount: items.length - res.value.appliedCount,
+        });
+      },
+      startVerify: async (file: TFile): Promise<Result<void>> => {
+        const res = await this.verifyCards.startVerify(file);
+        return res.ok ? ok(undefined) : res;
+      },
+      startCards: async (file: TFile): Promise<Result<void>> => {
+        const res = await this.verifyCards.startCards(file);
+        if (!res.ok) return res;
+        if (res.value.warning) new Notice(res.value.warning);
+        return ok(undefined);
+      },
+
+      getQueueSnapshot: (): QueueSnapshot => this.queue.getSnapshot(),
+      subscribeQueue: (listener) => this.queue.subscribe(listener),
+      pauseQueue: async () => { await this.queue.pause(); },
+      resumeQueue: async () => { await this.queue.resume(); },
+      cancelTask: async (id) => {
+        const res = await this.queue.cancel(id);
+        return res.ok ? ok(undefined) : res;
+      },
+      retryTask: async (id, confirmUncertain) => {
+        const res = await this.queue.retry(id, { confirmUncertain });
+        return res.ok ? ok(undefined) : res;
+      },
+      retryAllFailed: () => this.queue.retryAllFailed(),
+      removeTask: async (id) => {
+        const res = await this.queue.remove(id);
+        return res.ok ? ok(undefined) : res;
+      },
+      clearTerminalTasks: () => this.queue.clearTerminal(),
+
+      getPendingDuplicates: (): DuplicatePairView[] => {
+        const pairs = this.duplicateStore.getPendingPairs();
+        const tasks = this.queue.getSnapshot().tasks;
+        return pairs.map((pair) => {
+          const fileA = this.notesStore.getFileByCruid(pair.nodeIdA);
+          const fileB = this.notesStore.getFileByCruid(pair.nodeIdB);
+          const mergeTask = [...tasks]
+            .reverse()
+            .find((t) => t.stageId === "merge" && t.nodeId === pair.id);
+          let draftStatus: "generating" | "ready" | undefined;
+          let draftTaskId: string | undefined;
+          if (mergeTask && (mergeTask.state === "running" || mergeTask.state === "pending")) {
+            draftStatus = "generating";
+            draftTaskId = mergeTask.id;
+          } else if (this.mergeDraftCache.has(pair.id) || mergeTask?.state === "completed") {
+            draftStatus = "ready";
+            draftTaskId = mergeTask?.id;
+          }
+          return {
+            pair,
+            nameA: fileA?.basename ?? pair.nodeIdA,
+            nameB: fileB?.basename ?? pair.nodeIdB,
+            pathA: fileA?.path ?? "",
+            pathB: fileB?.path ?? "",
+            draftStatus,
+            draftTaskId,
+          };
+        });
+      },
+      subscribeDuplicates: (listener) => this.duplicateStore.subscribe(listener),
+      dismissDuplicate: (pairId) => this.duplicateStore.dismissPair(pairId),
+      previewMergeImpact: (pairId, canonicalNodeId): Promise<Result<DuplicateMergeImpact>> => {
+        const pair = this.duplicateStore.getPair(pairId);
+        const target = canonicalNodeId ?? pair?.nodeIdA ?? "";
+        return this.mergeEngine.previewImpact(pairId, target);
+      },
+      startMergeDraft: async (pairId, canonicalNodeId) => {
+        const res = await this.mergeEngine.startMergeDraft(pairId, canonicalNodeId);
+        if (!res.ok) return res;
+        return ok({ taskId: res.value.taskId });
+      },
+      getMergeDraft: (pairId): MergeDraftStatus => {
+        const tasks = this.queue.getSnapshot().tasks;
+        const mergeTask = [...tasks]
+          .reverse()
+          .find((t) => t.stageId === "merge" && t.nodeId === pairId);
+        if (mergeTask && (mergeTask.state === "running" || mergeTask.state === "pending")) {
+          return { state: "generating", taskId: mergeTask.id, startedAt: mergeTask.startedAt ?? mergeTask.createdAt };
+        }
+        const cached = this.mergeDraftCache.get(pairId);
+        if (cached) {
+          return { state: "ready", taskId: mergeTask?.id, preview: cached };
+        }
+        if (mergeTask?.state === "failed" || mergeTask?.state === "interrupted") {
+          return { state: "failed", taskId: mergeTask.id, errorMessage: mergeTask.error?.message };
+        }
+        if (mergeTask?.state === "cancelled") {
+          return { state: "cancelled", taskId: mergeTask.id };
+        }
+        return { state: "idle" };
+      },
+      analyzeMergeReview: (sourceContent: string, draftBody: string): MergeReviewResult => {
+        const report = analyzeMergeReview(sourceContent, "", draftBody);
+        return {
+          lines: report.canonical.lines.map((l) => ({ text: l.text, missing: l.status === "missing" })),
+          missingLines: report.canonical.missingLines,
+          missingFacts: report.canonical.missingFacts,
+        };
+      },
+      confirmMerge: async (
+        pairId: string,
+        _preview: DuplicateMergePreview,
+        editedDraft: DuplicateMergeDraft,
+        onPhase?: (phase: DuplicateMergePhase) => void,
+      ): Promise<Result<DuplicateMergeOperation>> => {
+        const res = await this.mergeEngine.confirmMerge(editedDraft, onPhase);
+        if (res.ok) {
+          this.mergeDraftCache.delete(pairId);
+        }
+        return res;
+      },
+      getRecoveryOperations: () => this.mergeEngine.getRecoveryOperations(),
+      resumeMerge: (operationId) => this.mergeEngine.resumeMerge(operationId),
+      discardRecovery: (operationId) => this.mergeEngine.discardRecovery(operationId),
+
+      getTaskAvailability: (taskType: TaskType): TaskAvailability => {
+        const resolved = this.llm.resolveTaskConfig(this.settingsStore.getSettings(), taskType);
+        return resolved.ok ? { available: true } : { available: false, reason: resolved.error.message };
+      },
+    };
+  }
+}
+
+export async function runBackupAndReset(
+  app: App,
+  manifestDir: string,
+  settingsStore: SettingsStore,
+  stopRuntime: () => Promise<void>,
+): Promise<Result<BackupResetResult>> {
+  await stopRuntime();
+  const absDir = resolvePluginAbsDir(app, manifestDir);
+  const res = await backupAndResetData(app.vault, absDir, settingsStore.getSettings());
+  if (!res.ok) return res;
+  const resetSettings = await settingsStore.loadSettings();
+  if (!resetSettings.ok) {
+    // 若磁盘已清零则恢复内存默认
+  }
+  return ok({ backupPath: res.value.backupDir });
+}
+
+export type PluginHost = Plugin;
