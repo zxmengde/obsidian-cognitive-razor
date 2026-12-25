@@ -52,7 +52,7 @@ const RECOVERY_PHASE_LABELS: Record<DuplicateMergeOperation["phase"], string> = 
   failed: "已失败",
 };
 
-type QueueFilter = "all" | "active" | "failed";
+type QueueFilter = "all" | "running" | "pending" | "failed";
 type InlinePanelMode = "none" | "expand" | "revise";
 
 class ActionConfirmModal extends Modal {
@@ -1056,6 +1056,7 @@ export class WorkbenchView extends ItemView {
 
     const tasks = this.queueSnapshot.tasks;
     const runningCount = tasks.filter((t) => t.state === "running").length;
+    const pendingCount = tasks.filter((t) => t.state === "pending").length;
     const failedCount = tasks.filter((t) => t.state === "failed" || t.state === "interrupted").length;
 
     const header = el.createDiv({ cls: "cr-wb-section__header" });
@@ -1064,7 +1065,8 @@ export class WorkbenchView extends ItemView {
       attr: { type: "button", "aria-expanded": String(this.queueExpanded) },
     });
     const summaryBits = [`任务队列（${tasks.length}）`];
-    if (runningCount > 0) summaryBits.push(`${runningCount} 运行中`);
+    if (runningCount > 0) summaryBits.push(`${runningCount} 进行中`);
+    if (pendingCount > 0) summaryBits.push(`${pendingCount} 排队中`);
     if (failedCount > 0) summaryBits.push(`${failedCount} 失败`);
     toggle.createSpan({ text: summaryBits.join(" · ") });
     toggle.createSpan({ cls: "cr-chevron", text: this.queueExpanded ? "▾" : "▸" });
@@ -1090,7 +1092,8 @@ export class WorkbenchView extends ItemView {
     const tabs = bar.createDiv({ cls: "cr-queue-tabs" });
     const filters: Array<{ key: QueueFilter; label: string }> = [
       { key: "all", label: "全部" },
-      { key: "active", label: "进行中" },
+      { key: "running", label: "进行中" },
+      { key: "pending", label: "排队中" },
       { key: "failed", label: "失败" },
     ];
     for (const f of filters) {
@@ -1126,7 +1129,8 @@ export class WorkbenchView extends ItemView {
     });
 
     const filtered = tasks.filter((t) => {
-      if (this.queueFilter === "active") return t.state === "running" || t.state === "pending";
+      if (this.queueFilter === "running") return t.state === "running";
+      if (this.queueFilter === "pending") return t.state === "pending";
       if (this.queueFilter === "failed") return t.state === "failed" || t.state === "interrupted";
       return true;
     });

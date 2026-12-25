@@ -825,6 +825,35 @@ describe("WorkbenchView", () => {
     expect(view.contentEl.textContent).toContain("创建选中（1）");
     await view.onClose();
   });
+
+  it("separates running and pending tasks in queue filter tabs", async () => {
+    const mock = createMockWorkbenchPort();
+    mock.setQueue({
+      paused: false,
+      tasks: [
+        { id: "t-run", workflowId: "w1", nodeId: "n1", stageId: "core", queueOrder: 1, noteTitle: "运行任务", state: "running", createdAt: 1, updatedAt: 1, attempt: 1 },
+        { id: "t-pend", workflowId: "w2", nodeId: "n2", stageId: "core", queueOrder: 2, noteTitle: "排队任务", state: "pending", createdAt: 2, updatedAt: 2, attempt: 0 },
+        { id: "t-fail", workflowId: "w3", nodeId: "n3", stageId: "core", queueOrder: 3, noteTitle: "失败任务", state: "failed", createdAt: 3, updatedAt: 3, attempt: 1 },
+      ],
+    });
+    const view = new WorkbenchView(new WorkspaceLeaf(), mock.port);
+    await view.onOpen();
+
+    const clickTab = (label: string) => {
+      const btn = Array.from(view.contentEl.querySelectorAll<HTMLButtonElement>(".cr-tab")).find((b) => b.textContent === label)!;
+      btn.click();
+    };
+    const visibleIds = () => Array.from(view.contentEl.querySelectorAll<HTMLElement>(".cr-task-row")).map((el) => el.dataset.taskId);
+
+    expect(visibleIds()).toEqual(["t-run", "t-pend", "t-fail"]);
+    clickTab("进行中");
+    expect(visibleIds()).toEqual(["t-run"]);
+    clickTab("排队中");
+    expect(visibleIds()).toEqual(["t-pend"]);
+    clickTab("失败");
+    expect(visibleIds()).toEqual(["t-fail"]);
+    await view.onClose();
+  });
 });
 
 describe("CRSettingsTab", () => {
