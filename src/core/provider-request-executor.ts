@@ -1,5 +1,5 @@
 import { err } from "../types";
-import type { ChatResponse, EmbedBatchResponse, EmbedResponse, ILogger, Result } from "../types";
+import type { ChatResponse, EmbedBatchResponse, EmbedResponse, Err, ILogger, Result } from "../types";
 import type { SettingsStore } from "../data/settings-store";
 import type { ExternalCallKind, ExternalCallLedger, AttemptReason } from "./external-call-ledger";
 import type { ProtocolAdapterMetadata, ProviderAuthScheme } from "./chat-protocol-adapter";
@@ -36,6 +36,16 @@ function buildAuthHeaders(apiKey: string, authScheme: ProviderAuthScheme): Recor
 function withoutResponseBody(details: unknown): { status?: unknown; kind?: unknown } {
   const { status, kind } = details as { status?: unknown; kind?: unknown };
   return kind === undefined ? { status } : { status, kind };
+}
+
+/** 流内错误的上游原文：Node 通道脱敏后保留，renderer 通道不带正文。 */
+function sanitizeStreamError(error: Err["error"], transport: ProviderStreamTransport, apiKey: string): Err {
+  const details = error.details as { rawResponse?: unknown } | undefined;
+  if (typeof details?.rawResponse !== "string") return err(error.code, error.message, details);
+  const { rawResponse, ...rest } = details as { rawResponse: string };
+  return err(error.code, error.message, transport === "renderer-fetch"
+    ? rest
+    : { ...rest, rawResponse: sanitizeProviderErrorDetail(rawResponse, apiKey) });
 }
 
 /** 单次请求在这里完成传输、用量记录和错误映射；重试仍由调用方决定。 */
@@ -282,7 +292,7 @@ export class ProviderRequestExecutor {
       attempt.recordUsage(observedUsage);
       if (!aggregate.ok) {
         attempt.finish(aggregate.error.code === "E206_PROVIDER_REQUEST_UNCERTAIN" ? "uncertain" : "known-failure", aggregate.error.code);
-        return aggregate;
+        return sanitizeStreamError(aggregate.error, streamTransport, apiKey);
       }
       const parsed = parse(aggregate.value);
       if (parsed.ok && parsed.value !== null && typeof parsed.value === "object") {

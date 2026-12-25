@@ -1,5 +1,6 @@
 import { err, ok } from "../types";
 import type { Result } from "../types";
+import { UPSTREAM_OVERLOADED_KIND } from "./provider-errors";
 import type { ProviderStreamProtocol, ProviderStreamResponse, ProviderStreamTransport } from "./provider-streaming";
 import { readProviderTokenUsage, type ProviderTokenUsage } from "./provider-token-usage";
 
@@ -88,6 +89,19 @@ const STREAM_ERROR_CODES: ReadonlyMap<string | undefined, string> = new Map([
   ["internal_error", "E204_PROVIDER_ERROR"],
   ["overloaded_error", "E204_PROVIDER_ERROR"],
   ["api_error", "E204_PROVIDER_ERROR"],
+  // Gemini 的 code 是数字，具体原因放在 status。
+  ["429", "E202_RATE_LIMITED"],
+  ["RESOURCE_EXHAUSTED", "E202_RATE_LIMITED"],
+  ["500", "E204_PROVIDER_ERROR"],
+  ["INTERNAL", "E204_PROVIDER_ERROR"],
+  ["503", "E204_PROVIDER_ERROR"],
+  ["UNAVAILABLE", "E204_PROVIDER_ERROR"],
+  ["529", "E204_PROVIDER_ERROR"],
+]);
+
+/** 限流或容量不足通常持续数秒以上，重试前需要更长的等待。 */
+const STREAM_CAPACITY_CODES: ReadonlySet<string | undefined> = new Set([
+  "429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE", "529",
 ]);
 
 function streamFailed(protocol: string, eventType: string, data: Record<string, unknown>): Result<never> {
@@ -101,13 +115,22 @@ function streamFailed(protocol: string, eventType: string, data: Record<string, 
     ? normalizedCode
     : undefined;
   const suffix = providerCode ? `，上游代码 ${providerCode}` : "";
-  const errorCode = STREAM_ERROR_CODES.get(providerCode) ?? "E208_PROVIDER_STREAM_FAILED";
+  const providerStatus = typeof error?.status === "string" ? error.status : undefined;
+  const errorCode = STREAM_ERROR_CODES.get(providerCode) ?? STREAM_ERROR_CODES.get(providerStatus) ?? "E208_PROVIDER_STREAM_FAILED";
+  const capacityLimited = STREAM_CAPACITY_CODES.has(providerCode) || STREAM_CAPACITY_CODES.has(providerStatus);
+  const providerText = error?.message ?? data.message;
   // E202/E204 are retryable via RetryHandler; only non-retryable codes promise no auto-retry.
   const retryNote = errorCode === "E204_PROVIDER_ERROR" || errorCode === "E202_RATE_LIMITED" ? "" : "；未自动重试";
   return err(
     errorCode,
     `${protocol} 流式请求明确失败（事件 ${eventType}${suffix}）${retryNote}`,
-    { eventType, providerCode },
+    {
+      eventType,
+      providerCode,
+      ...(capacityLimited ? { kind: UPSTREAM_OVERLOADED_KIND } : {}),
+      // 上游原文只进详情，由执行器脱敏后保留。
+      ...(typeof providerText === "string" ? { rawResponse: providerText } : {}),
+    },
   );
 }
 
@@ -126,8 +149,20 @@ function parseJsonEvent(raw: string): Result<unknown> {
   }
 }
 
+/**
+ * 网关已发出 HTTP 200 后才遇到上游错误时，只能在流里追加不带 data: 前缀的错误 JSON，
+ * 可能占一行，也可能缩进成多行直到末尾。只识别带 error 对象的 JSON，其他内容不接受。
+ */
+function parseBareError(body: string, line: string, start: number): { event: StreamEvent; consumedRest: boolean } | undefined {
+  if (!line.trimStart().startsWith("{")) return undefined;
+  const single = parseJsonEvent(line);
+  const parsed = single.ok ? single : parseJsonEvent(body.slice(start));
+  if (!parsed.ok || !asRecord(asRecord(parsed.value)?.error)) return undefined;
+  return { event: { name: "error", data: parsed.value }, consumedRest: !single.ok };
+}
+
 /** 逐行扫描原始文本，避免全量正则替换与 split 产生多份大字符串拷贝。 */
-function forEachLine(body: string, visitor: (line: string) => Result<void>): Result<void> {
+function forEachLine(body: string, visitor: (line: string, start: number) => Result<void>): Result<void> {
   const length = body.length;
   let start = 0;
   while (start <= length) {
@@ -138,7 +173,7 @@ function forEachLine(body: string, visitor: (line: string) => Result<void>): Res
       end++;
     }
     const line = body.slice(start, end);
-    const status = visitor(line);
+    const status = visitor(line, start);
     if (!status.ok) return status;
     if (end >= length) break;
     start = body.charCodeAt(end) === 13 && body.charCodeAt(end + 1) === 10 ? end + 2 : end + 1;
@@ -147,12 +182,20 @@ function forEachLine(body: string, visitor: (line: string) => Result<void>): Res
 }
 
 function parseSseEvents(body: string, onEvent?: (event: StreamEvent) => void): Result<StreamEvent[]> {
+  let ended = false;
   const hasSseFields = body.startsWith("data:") || body.startsWith("event:") || /^(?:data|event|id|retry):/m.test(body);
   if (!hasSseFields) {
     const events: StreamEvent[] = [];
-    const scanned = forEachLine(body, (line) => {
+    const scanned = forEachLine(body, (line, start) => {
       const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith(":")) return ok(undefined);
+      if (ended || !trimmed || trimmed.startsWith(":")) return ok(undefined);
+      const bareError = parseBareError(body, line, start);
+      if (bareError) {
+        ended = bareError.consumedRest;
+        events.push(bareError.event);
+        onEvent?.(bareError.event);
+        return ok(undefined);
+      }
       const parsed = parseJsonEvent(trimmed);
       if (!parsed.ok) return parsed;
       const event = { data: parsed.value };
@@ -183,7 +226,8 @@ function parseSseEvents(body: string, onEvent?: (event: StreamEvent) => void): R
     return ok(undefined);
   };
 
-  const scanned = forEachLine(body, (line) => {
+  const scanned = forEachLine(body, (line, start) => {
+    if (ended) return ok(undefined);
     if (line === "") return flush();
     if (line.startsWith(":")) return ok(undefined);
     if (line.startsWith("event:")) {
@@ -209,6 +253,15 @@ function parseSseEvents(body: string, onEvent?: (event: StreamEvent) => void): R
       return ok(undefined);
     }
     if (line.startsWith("id:") || line.startsWith("retry:")) return ok(undefined);
+    const bareError = parseBareError(body, line, start);
+    if (bareError) {
+      // 出错前的最后一帧可能只发了一半；明确的上游错误比残帧更能说明原因。
+      if (!flush().ok) dataLines = [];
+      ended = bareError.consumedRest;
+      events.push(bareError.event);
+      onEvent?.(bareError.event);
+      return ok(undefined);
+    }
     return streamUnsupported("Provider 流式事件包含未知 SSE 字段");
   });
   if (!scanned.ok) return scanned;

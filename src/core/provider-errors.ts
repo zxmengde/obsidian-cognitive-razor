@@ -79,7 +79,7 @@ const ACCOUNT_LIMIT_PATTERN = /spend[_ -]?cap|quota|billing|budget|payment|past[
 const INVALID_KEY_PATTERN = /unregistered callers|(?:invalid|incorrect|expired|revoked|missing)[_ -]api[_ -]?key|api[_ -]?key[^.]{0,40}\b(?:invalid|incorrect|expired|revoked|missing|leaked|not valid)\b/i;
 const OVERLOAD_PATTERN = /high demand|overloaded|(?:at|over|out of|no|insufficient)[_ -]capacity/i;
 
-/** 上游在入口明确拒单的标记，重试时使用更长的退避。 */
+/** 上游明确说明限流或过载的标记，重试时使用更长的退避。 */
 export const UPSTREAM_OVERLOADED_KIND = "upstream-overloaded";
 
 /**

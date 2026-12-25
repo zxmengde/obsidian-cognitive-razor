@@ -258,12 +258,14 @@ describe("provider stream aggregation", () => {
         protocol: "openai-chat-completions" as const,
         body: sse({ error: { code: "rate_limit_exceeded", message: "chat secret" } }, "error"),
         providerCode: "rate_limit_exceeded",
+        errorCode: "E208_PROVIDER_STREAM_FAILED",
         secret: "chat secret",
       },
       {
         protocol: "gemini-generative-language" as const,
         body: `${JSON.stringify({ error: { code: 503, status: "UNAVAILABLE", message: "gemini secret" } })}\n`,
         providerCode: "503",
+        errorCode: "E204_PROVIDER_ERROR",
         secret: "gemini secret",
       },
     ];
@@ -272,11 +274,52 @@ describe("provider stream aggregation", () => {
       const result = aggregateProviderStream(fixture.protocol, fixture.body);
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.error.code).toBe("E208_PROVIDER_STREAM_FAILED");
+        expect(result.error.code).toBe(fixture.errorCode);
         expect(result.error.message).toContain(fixture.providerCode);
         expect(result.error.message).not.toContain(fixture.secret);
       }
     }
+  });
+
+  describe("bare JSON errors appended after HTTP 200", () => {
+    const partial = sse({ candidates: [{ content: { parts: [{ text: "partial" }] } }] });
+    const upstream = (code: number, status: string) => ({ error: { code, status, message: "upstream detail" } });
+    const gemini = (body: string) => aggregateProviderStream("gemini-generative-language", body);
+
+    it.each([
+      [429, "RESOURCE_EXHAUSTED", "E202_RATE_LIMITED"],
+      [503, "UNAVAILABLE", "E204_PROVIDER_ERROR"],
+      [500, "INTERNAL", "E204_PROVIDER_ERROR"],
+      [400, "INVALID_ARGUMENT", "E208_PROVIDER_STREAM_FAILED"],
+    ])("classifies %s %s as %s and keeps the upstream detail", (code, status, errorCode) => {
+      const error = upstream(code, status);
+      for (const body of [
+        `${partial}${JSON.stringify(error)}\n`,
+        `${partial}${JSON.stringify(error, null, 2)}`,
+        `${partial.trimEnd()}\n${JSON.stringify(error)}\n\ndata: [DONE]\n\n`,
+        `data: {"candidates":[{"con\n${JSON.stringify(error)}\n`,
+        `: keepalive\n\n${JSON.stringify(error, null, 2)}\n`,
+      ]) {
+        expect(gemini(body)).toMatchObject({
+          ok: false, error: { code: errorCode, details: { providerCode: String(code), rawResponse: "upstream detail" } },
+        });
+      }
+    });
+
+    it("falls back to the status name when no numeric code is present", () => {
+      expect(gemini(`${partial}{"error":{"status":"RESOURCE_EXHAUSTED"}}\n`)).toMatchObject({ ok: false, error: { code: "E202_RATE_LIMITED" } });
+    });
+
+    it.each(["openai-chat-completions", "openai-responses", "anthropic-messages"] as const)("recognizes them in %s streams", (protocol) => {
+      for (const prefix of [": keepalive\n\n", "event: ping\ndata: {\"type\":\"ping\"}\n\n"]) {
+        expect(aggregateProviderStream(protocol, `${prefix}${JSON.stringify(upstream(429, "RESOURCE_EXHAUSTED"))}\n`))
+          .toMatchObject({ ok: false, error: { code: "E202_RATE_LIMITED" } });
+      }
+    });
+
+    it.each(["garbage", "foo: bar", "{broken", "{\"note\":1}", "{\"error\":null}"])("still rejects an unknown line %s", (line) => {
+      expect(gemini(`${partial}${line}\n`)).toMatchObject({ ok: false, error: { code: "E207_PROVIDER_RESPONSE_UNSUPPORTED" } });
+    });
   });
 
   it("keeps event names distinct when a relay omits blank lines", () => {

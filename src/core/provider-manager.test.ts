@@ -2115,6 +2115,52 @@ describe("ProviderManager session usage diagnostics", () => {
     expect(requestUrl).toHaveBeenCalledTimes(1);
   });
 
+  describe("rate limit appended to a started stream", () => {
+    const chunk = (text: string, finishReason?: string) => `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text }] }, finishReason }] })}\n\n`;
+    const response = (body: string) => ({ status: 200, headers: { "content-type": "text/event-stream" }, body });
+    const limited = response(`${chunk("partial")}${JSON.stringify({ error: { code: 429, status: "RESOURCE_EXHAUSTED", message: "Resource exhausted for test-api-key" } })}\n`);
+    const setup = (streamingTransport: "node-http" | "renderer-fetch") => {
+      const requester = vi.fn().mockResolvedValue(limited);
+      const manager = new ProviderManager(
+        createSettingsStore({ enableStreamingKeepalive: true, streamingTransport, provider: { apiFormat: "gemini-generative-language" } }),
+        createLogger(), undefined, undefined, undefined,
+        { requestJson: vi.fn(), requestStream: requester, dispose: vi.fn() },
+      );
+      return { requester, send: () => manager.chat({ providerId: "provider-1", model: "model", messages: [{ role: "user", content: "prompt" }] }) };
+    };
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it("backs off, discards the partial answer and recovers", async () => {
+      const { requester, send } = setup("node-http");
+      requester.mockResolvedValueOnce(limited).mockResolvedValueOnce(response(chunk("complete", "STOP")));
+      const pending = send();
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(requester).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await pending).toMatchObject({ ok: true, value: { content: "complete" } });
+      expect(requester).toHaveBeenCalledTimes(2);
+    });
+
+    it("reports the sanitized upstream detail once attempts run out", async () => {
+      const { requester, send } = setup("node-http");
+      const pending = send();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await pending).toMatchObject({ ok: false, error: { code: "E202_RATE_LIMITED", details: {
+        providerCode: "429", providerAttempts: 3, rawResponse: "Resource exhausted for [redacted-api-key]",
+      } } });
+      expect(requester).toHaveBeenCalledTimes(3);
+    });
+
+    it("keeps the renderer channel single-shot and free of upstream text", async () => {
+      const { requester, send } = setup("renderer-fetch");
+      const result = await send();
+      expect(result).toMatchObject({ ok: false, error: { code: "E202_RATE_LIMITED", details: { providerCode: "429" } } });
+      expect(JSON.stringify(result)).not.toContain("Resource exhausted for");
+      expect(requester).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("retains observable usage from a failed SSE event without changing retries or request flags", async () => {
     const streamRequester = vi.fn().mockResolvedValue({ status: 200, headers: { "content-type": "text/event-stream" }, body: `data: ${JSON.stringify({ type: "response.failed", response: { error: { code: "server_error" }, usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120, input_tokens_details: { cached_tokens: 10, cache_write_tokens: 90 } } } })}\n\n` });
     const manager = new ProviderManager(createSettingsStore({ enableStreamingKeepalive: true, providerMaxAttempts: 1, provider: { apiFormat: "openai-responses" } }), createLogger(), undefined, streamRequester);
