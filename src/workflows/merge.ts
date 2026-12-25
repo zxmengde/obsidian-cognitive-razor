@@ -46,6 +46,7 @@ import {
   stripVerifyReport,
   uniqueStrings,
 } from "../shared/utils";
+import { dropAncestorParents } from "../storage/duplicates";
 import type { PromptBuilderPort, RendererPort, SchemaValidatorPort } from "./create-expand";
 import { atomicWriteText } from "./queue";
 import type { TaskExecutionContext, TaskQueue } from "./queue";
@@ -361,6 +362,19 @@ function renameLinkLabel(whole: string, oldNames: ReadonlySet<string>, newName: 
   if (!oldNames.has(unescaped)) return whole;
   const escaped = newName.replace(/[\\[\]*_`]/g, (c) => `\\${c}`);
   return `${prefix}[${escaped}${linkText.slice(1 + dest.label.length)}`;
+}
+
+/**
+ * 链接目标是 oldTarget（完整路径或其末段写法）时，改为指向 newPath；不匹配返回 undefined。
+ * 显示文字等于旧名称的一并换成 newName。
+ */
+export function repointLink(whole: string, oldTarget: string, newPath: string, newName: string): string | undefined {
+  const parsed = parseInternalNoteLink(whole.startsWith("!") ? whole.slice(1) : whole);
+  if (!parsed || parsed.rest) return undefined;
+  const target = parsed.target.replace(/\.md$/i, "");
+  if (!target || (oldTarget !== target && !oldTarget.endsWith(`/${target}`))) return undefined;
+  const rewritten = rewriteLinkTarget(whole, newPath);
+  return rewritten && renameLinkLabel(rewritten, new Set([oldTarget.split("/").pop() ?? oldTarget]), newName);
 }
 
 function unquoteYamlScalar(raw: string): string | null {
@@ -1002,11 +1016,16 @@ export class DuplicateMergeEngine {
         ...payload.redundant.frontmatter.tags,
         ...sanitized.tags,
       ]),
-      parents: normalizeParents([
-        ...payload.canonical.frontmatter.parents,
-        ...payload.redundant.frontmatter.parents,
-        ...sanitized.parents,
-      ]),
+      parents: dropAncestorParents(
+        this.deps.app,
+        this.deps.notesStore,
+        normalizeParents([
+          ...payload.canonical.frontmatter.parents,
+          ...payload.redundant.frontmatter.parents,
+          ...sanitized.parents,
+        ]),
+        payload.canonical.path,
+      ),
       sourceUids: uniqueStrings([
         ...(payload.canonical.frontmatter.sourceUids ?? []),
         ...(payload.redundant.frontmatter.sourceUids ?? []),

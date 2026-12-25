@@ -21,7 +21,7 @@ import {
   type TaskRecord,
   type VerifyIssue,
 } from "../shared/types";
-import { formatConceptName } from "../shared/utils";
+import { extractLinkTarget, formatConceptName } from "../shared/utils";
 import { MergeModal } from "./merge-modal";
 import { PatchReviewModal } from "./patch-review-modal";
 import type { ActiveNoteInfo, DuplicatePairView, WorkbenchPort } from "./port";
@@ -691,9 +691,13 @@ export class WorkbenchView extends ItemView {
       this.redlinkChecked.add(failed.id);
       this.redlinkErrors.set(failed.id, failed.message);
     }
-    if (result.value.succeededIds.length > 0) {
-      new Notice(`已启动 ${result.value.succeededIds.length} 个红链创建任务。`);
-    }
+    const { relinked } = result.value;
+    const created = result.value.succeededIds.length - relinked;
+    const done = [
+      ...(created > 0 ? [`已启动 ${created} 个红链创建任务。`] : []),
+      ...(relinked > 0 ? [`${relinked} 个红链已有同名笔记，链接已改为指向它们。`] : []),
+    ];
+    if (done.length > 0) new Notice(done.join(""));
     this.renderCreateSection();
   }
 
@@ -869,10 +873,10 @@ export class WorkbenchView extends ItemView {
     const list = panel.createDiv({ cls: "cr-expand-list" });
     this.expandCandidates.forEach((candidate, idx) => {
       const row = list.createEl("label", {
-        cls: `cr-expand-row${candidate.exists ? " is-exists" : ""}`,
+        cls: `cr-expand-row${candidate.exists && !candidate.update ? " is-exists" : ""}`,
       });
       const cb = row.createEl("input", { attr: { type: "checkbox" } });
-      cb.disabled = candidate.exists;
+      cb.disabled = candidate.exists && !candidate.update;
       cb.checked = this.expandChecked.has(idx);
       cb.addEventListener("change", () => {
         if (cb.checked) this.expandChecked.add(idx);
@@ -885,12 +889,22 @@ export class WorkbenchView extends ItemView {
       if (candidate.exists) {
         body.createSpan({ cls: "cr-badge", text: "已存在" });
       }
+      if (candidate.update) {
+        const { brokenTarget, name, parents } = candidate.update;
+        const changes = [
+          ...(brokenTarget ? [`链接改为指向「${name}」`] : []),
+          ...(parents
+            ? [`上级改为：${parents.map((p) => extractLinkTarget(p).split("/").pop()).join("、")}`]
+            : []),
+        ];
+        body.createDiv({ cls: "cr-muted-hint cr-expand-row__update", text: changes.join("；") });
+      }
     });
 
     const selected = this.expandCandidates.filter((_, idx) => this.expandChecked.has(idx));
     const confirmBtn = panel.createEl("button", {
       cls: "mod-cta cr-wb-mini-btn",
-      text: selected.length > 0 ? `创建选中（${selected.length}）` : "创建选中",
+      text: `${selected.some((c) => c.update) ? (selected.every((c) => c.update) ? "更新选中" : "创建并更新") : "创建选中"}${selected.length > 0 ? `（${selected.length}）` : ""}`,
       attr: { type: "button" },
     });
     confirmBtn.disabled = selected.length === 0;
@@ -905,8 +919,13 @@ export class WorkbenchView extends ItemView {
       this.noteFeedback = result.error.message;
       this.noteFeedbackError = true;
     } else {
-      this.noteFeedback = `已启动 ${result.value.succeeded} 个拓展创建任务。`;
-      this.noteFeedbackError = false;
+      const { succeeded, updated, failed } = result.value;
+      this.noteFeedback = [
+        ...(succeeded > 0 ? [`已启动 ${succeeded} 个拓展创建任务。`] : []),
+        ...(updated > 0 ? [`已更新 ${updated} 篇已有笔记。`] : []),
+        ...failed.map((item) => `「${item.name}」未处理：${item.message}`),
+      ].join("");
+      this.noteFeedbackError = failed.length > 0;
       this.inlinePanel = "none";
     }
     this.renderNoteSection();
@@ -1257,6 +1276,10 @@ export class WorkbenchView extends ItemView {
       });
     }
 
+    if (showProgress) {
+      row.createDiv({ cls: "cr-task-row__progress", text: task.progressText });
+    }
+
     if (task.error) {
       const details = row.createEl("details", { cls: "cr-task-error" });
       details.createEl("summary", { text: "错误详情" });
@@ -1276,10 +1299,6 @@ export class WorkbenchView extends ItemView {
           : "下一步：检查服务配置与笔记状态后再重试。",
       });
     }
-    if (showProgress) {
-      row.createDiv({ cls: "cr-task-row__progress", text: task.progressText });
-    }
-
   }
 
   // ==========================================================================

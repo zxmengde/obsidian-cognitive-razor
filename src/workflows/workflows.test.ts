@@ -45,6 +45,7 @@ import {
   resolveCardsTaskConfig,
 } from "./index";
 import type { PatchPort, PromptBuilderPort, RendererPort, SchemaValidatorPort } from "./index";
+import { renderStructuredFields } from "../content/renderer";
 
 // ============================================================================
 // 测试夹具（内存 Vault + 可控 Mock 服务）
@@ -1513,5 +1514,178 @@ describe("tasks retried after a restart", () => {
     const draft = await engine.loadMergeDraft("pair-1");
     expect(draft.ok && draft.value?.body).toBe("合并正文");
     await queue.dispose();
+  });
+});
+
+describe("concept identity and hierarchy", () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), "cr-hierarchy-"));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  const DOMAIN_DIR = "C-知识库/1-领域";
+  const ISSUE_DIR = "C-知识库/2-议题";
+
+  /** 哲学 ⊃ 形而上学；议题均先从《哲学》创建。 */
+  function setup(metaphysicsBody = "") {
+    const settingsStore = makeSettingsStore();
+    const vault = createMemoryVault();
+    const add = (dir: string, type: CRType, uid: string, name: string, parents: string[], body = "", aliases: string[] = []) => {
+      const fm = {
+        cruid: uid, type, name, status: "draft", created: "2026-01-01 00:00:00", updated: "2026-01-01 00:00:00",
+        aliases, tags: [], parents,
+      };
+      const links = [...body.matchAll(/\[\[[^\]]+\]\]/g)].map((m) => ({ original: m[0] }));
+      return vault.setFile(`${dir}/${name}.md`, serializeFrontmatter(fm, body), {
+        frontmatter: fm,
+        links,
+      } as unknown as CachedMetadata);
+    };
+    Object.assign(vault.app.metadataCache, {
+      getFirstLinkpathDest: (target: string) =>
+        vault.app.vault.getMarkdownFiles().find((f) => f.path === `${target}.md` || f.basename === target) ?? null,
+    });
+    add(DOMAIN_DIR, "domain", "phil", "哲学 (Philosophy)", []);
+    const metaphysics = add(DOMAIN_DIR, "domain", "meta", "形而上学 (Metaphysics)", ["[[哲学 (Philosophy)]]"], metaphysicsBody);
+    add(DOMAIN_DIR, "domain", "mind", "心灵哲学 (Philosophy of Mind)", ["[[哲学 (Philosophy)]]"]);
+    const queue = new TaskQueue({ pluginDir: tmpDir, settingsStore, logger: makeLogger() });
+    const ports = createMockPorts();
+    const deps = {
+      app: vault.app,
+      settingsStore,
+      notesStore: vault.notesStore,
+      vectorStore: createMemoryVectorStore(),
+      duplicateStore: createMemoryDuplicateStore([
+        { id: "pair-1", nodeIdA: "a", nodeIdB: "b", type: "issue", similarity: 0.95, status: "pending" },
+      ]),
+      queue,
+      ...ports,
+      logger: makeLogger(),
+    };
+    return { settingsStore, vault, add, metaphysics, queue, ports, deps };
+  }
+
+  it("refuses to create a note whose name differs only in punctuation, but allows another type", async () => {
+    const { settingsStore, vault, add, queue, deps } = setup();
+    add(ISSUE_DIR, "issue", "a", "心身问题 (Mind-Body Problem)", ["[[哲学 (Philosophy)]]"]);
+    const workflow = new CreateExpandWorkflow({ ...deps, llm: createMockLlm(settingsStore) });
+    const concept: ConfirmedConcept = {
+      type: "issue",
+      name: { chinese: "心身问题", english: "Mind–Body Problem" },
+      coreDefinition: "",
+      source: "define",
+      parents: [],
+    };
+
+    const refused = await workflow.confirmCreate(concept);
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(refused.error.code).toBe("E302_FILE_ALREADY_EXISTS");
+      expect(refused.error.message).toContain("心身问题 (Mind-Body Problem)");
+    }
+    expect(vault.files.has(`${ISSUE_DIR}/心身问题 (Mind–Body Problem).md`)).toBe(false);
+    expect((await workflow.confirmCreate({ ...concept, type: "theory" })).ok).toBe(true);
+    await queue.drain();
+    await queue.dispose();
+  });
+
+  it("requires a matching English name or alias when no one confirms the match", () => {
+    const { settingsStore, add, deps } = setup();
+    add(ISSUE_DIR, "issue", "a", "实在论之争 (Realism versus Anti-Realism)", [], "", ["Realism–Anti-Realism Debate"]);
+    const workflow = new CreateExpandWorkflow({ ...deps, llm: createMockLlm(settingsStore) });
+    const find = (english: string, strict: boolean) =>
+      workflow.findSameNameNote("issue", { chinese: "实在论之争", english }, strict)?.name;
+    expect(find("Realism-Anti-Realism Debate", true)).toBe("实在论之争 (Realism versus Anti-Realism)");
+    expect(find("Another Concept", true)).toBeUndefined();
+    expect(find("Another Concept", false)).toBe("实在论之争 (Realism versus Anti-Realism)");
+  });
+
+  it("expanding a sub-domain moves existing notes under it and repairs variant links instead of creating", async () => {
+    const variant = `[[${ISSUE_DIR}/心身问题 (Mind–Body Problem)|心身问题 (Mind–Body Problem)]]`;
+    const { settingsStore, vault, add, metaphysics, queue, deps } = setup(
+      `\n## 核心议题\n- [[${ISSUE_DIR}/共相问题 (Problem of Universals)]]：甲\n- ${variant}：乙\n- [[${ISSUE_DIR}/已归位 (Settled)]]：丙\n`,
+    );
+    const universals = add(ISSUE_DIR, "issue", "u", "共相问题 (Problem of Universals)", ["[[哲学 (Philosophy)]]"]);
+    const mindBody = add(ISSUE_DIR, "issue", "a", "心身问题 (Mind-Body Problem)", ["[[心灵哲学 (Philosophy of Mind)]]"]);
+    add(ISSUE_DIR, "issue", "s", "已归位 (Settled)", [`[[${DOMAIN_DIR}/形而上学 (Metaphysics)]]`]);
+    const workflow = new CreateExpandWorkflow({ ...deps, llm: createMockLlm(settingsStore) });
+
+    const candidates = await workflow.buildExpandCandidates(metaphysics);
+    expect(candidates.ok).toBe(true);
+    if (!candidates.ok) return;
+    expect(candidates.value.map((c) => [c.exists, c.update?.parents])).toEqual([
+      [true, ["[[形而上学 (Metaphysics)]]"]],
+      [true, ["[[心灵哲学 (Philosophy of Mind)]]", "[[形而上学 (Metaphysics)]]"]],
+      [true, undefined],
+    ]);
+    expect(candidates.value[2].update).toBeUndefined();
+
+    const results = await workflow.confirmExpand(candidates.value.slice(0, 2));
+    expect(results.every((r) => r.result.ok)).toBe(true);
+    expect(queue.getSnapshot().tasks).toEqual([]);
+    const parentsOf = async (file: TFile) => {
+      const read = await vault.notesStore.readFrontmatter(file);
+      return read.ok ? read.value.parents : [];
+    };
+    expect(await parentsOf(universals)).toEqual(["[[形而上学 (Metaphysics)]]"]);
+    expect(await parentsOf(mindBody)).toEqual(["[[心灵哲学 (Philosophy of Mind)]]", "[[形而上学 (Metaphysics)]]"]);
+    const body = vault.contents.get(metaphysics.path)!;
+    expect(body).toContain(`[[${ISSUE_DIR}/心身问题 (Mind-Body Problem)|心身问题 (Mind-Body Problem)]]`);
+    expect(body).not.toContain(variant);
+    await queue.dispose();
+  });
+
+  it("does not re-attach an existing note to a broader domain", async () => {
+    const { settingsStore, vault, add, queue, deps } = setup();
+    add(ISSUE_DIR, "issue", "u", "共相问题 (Problem of Universals)", ["[[形而上学 (Metaphysics)]]"]);
+    const philosophy = add(DOMAIN_DIR, "domain", "phil", "哲学 (Philosophy)", [], `\n## 核心议题\n- [[${ISSUE_DIR}/共相问题 (Problem of Universals)]]：甲\n`);
+    const workflow = new CreateExpandWorkflow({ ...deps, llm: createMockLlm(settingsStore) });
+    const candidates = await workflow.buildExpandCandidates(philosophy);
+    expect(candidates.ok && candidates.value.map((c) => [c.exists, c.update])).toEqual([[true, undefined]]);
+    expect(vault.files.size).toBe(4);
+    await queue.dispose();
+  });
+
+  it("keeps only the most specific parents in a merge draft", async () => {
+    const { settingsStore, add, queue, deps } = setup();
+    add(ISSUE_DIR, "issue", "a", "人格同一性 (Personal Identity)", [`[[${DOMAIN_DIR}/哲学 (Philosophy)]]`], "甲");
+    add(ISSUE_DIR, "issue", "b", "个人同一性 (Personal Identity)", [
+      `[[${DOMAIN_DIR}/形而上学 (Metaphysics)]]`,
+      "[[心灵哲学 (Philosophy of Mind)]]",
+    ], "乙");
+    const engine = new DuplicateMergeEngine({
+      ...deps,
+      pluginDir: tmpDir,
+      llm: createMockLlm(settingsStore, {
+        chat: async () => ok({
+          content: JSON.stringify({
+            body: "合并正文", name: "人格同一性 (Personal Identity)", aliases: [], tags: [],
+            parents: ["[[哲学 (Philosophy)]]"], sourceUids: [], conflicts: [],
+          }),
+        }),
+      }),
+      canReindex: () => ok(undefined),
+      reindexNote: async () => ok({ indexed: true }),
+    });
+    expect((await engine.startMergeDraft("pair-1", "a")).ok).toBe(true);
+    await queue.drain();
+    const draft = await engine.loadMergeDraft("pair-1");
+    expect(draft.ok && draft.value?.parents).toEqual(["[[形而上学 (Metaphysics)]]", "[[心灵哲学 (Philosophy of Mind)]]"]);
+    await queue.dispose();
+  });
+
+  it("links a freshly written section to the existing spelling", () => {
+    const rendered = renderStructuredFields({
+      type: "domain",
+      fields: { issues: [{ name: "心身问题 (Mind–Body Problem)", description: "乙" }] },
+      directoryScheme: createDefaultSettings().directoryScheme,
+      resolveExisting: () => ({ path: `${ISSUE_DIR}/心身问题 (Mind-Body Problem).md`, name: "心身问题 (Mind-Body Problem)" }),
+    });
+    expect(rendered).toContain(`[[${ISSUE_DIR}/心身问题 (Mind-Body Problem)|心身问题 (Mind-Body Problem)]]`);
   });
 });

@@ -638,6 +638,18 @@ export interface ExpandCandidate {
   source: "hierarchical-expand" | "abstract-expand";
   parents: string[];
   exists: boolean;
+  /** 已有笔记尚未挂到当前笔记下，或正文链接写法与已有笔记不同时，确认后更新而不新建。 */
+  update?: ExpandNoteUpdate;
+}
+
+export interface ExpandNoteUpdate {
+  path: string;
+  name: string;
+  sourcePath: string;
+  /** 当前笔记正文里指向不存在文件的链接目标，需要改为指向已有笔记。 */
+  brokenTarget?: string;
+  /** 更新后的完整上级列表；缺省表示上级无须改动。 */
+  parents?: string[];
 }
 
 // ============================================================================

@@ -72,6 +72,14 @@ export function parseConceptName(raw: string): ConceptName {
   return { chinese: trimmed, english: "" };
 }
 
+/** 比对概念名称用的键：忽略大小写、空白、横线长短、括号、引号与中英文标点差异。 */
+export function conceptNameKey(text: string): string {
+  return text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[\s\p{Pd}\p{Ps}\p{Pe}\p{Pi}\p{Pf}−·・、,:'"]/gu, "");
+}
+
 /** 清理文件名非法字符，保持与 Obsidian 跨平台安全文件名一致。 */
 export function sanitizeFileName(name: string): string {
   return name.replace(/[\\/:*?"<>|]/g, " ").replace(/\s+/g, " ").trim();

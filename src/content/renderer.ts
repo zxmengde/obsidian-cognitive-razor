@@ -525,9 +525,22 @@ function renderInternalNoteLink(targetPath: string, displayName?: string): strin
   return `[${escapedLabel}](${encodeInternalPath(targetPath)})`;
 }
 
-function makeTargetLink(name: string, fieldName: string, directoryScheme?: DirectoryScheme): string {
+/** 查找与待链接概念同名（仅写法不同）的已有笔记，避免链接到另一种写法的空笔记。 */
+export type ExistingNoteResolver = (type: CRType, name: string) => { path: string; name: string } | undefined;
+
+function makeTargetLink(
+  name: string,
+  fieldName: string,
+  directoryScheme?: DirectoryScheme,
+  resolveExisting?: ExistingNoteResolver,
+): string {
   const targetType = STRUCTURAL_LINK_TARGET_TYPES[fieldName];
   if (!directoryScheme || !targetType) return renderInternalNoteLink(name);
+  const existing = resolveExisting?.(targetType, name);
+  if (existing) {
+    const target = existing.path.replace(/\.md$/i, "");
+    return renderInternalNoteLink(/[[\]#^|%]/.test(`${target}${existing.name}`) ? existing.path : target, existing.name);
+  }
   const directory = directoryScheme[targetType].replace(/^\/+|\/+$/g, "");
   const fileName = sanitizeFileName(name);
   const fullPath = normalizePath(directory ? `${directory}/${fileName}.md` : `${fileName}.md`);
@@ -633,7 +646,12 @@ function renderProjectedItems(
   }
 }
 
-function renderFieldValue(value: unknown, fieldName: string, directoryScheme?: DirectoryScheme): string {
+function renderFieldValue(
+  value: unknown,
+  fieldName: string,
+  directoryScheme?: DirectoryScheme,
+  resolveExisting?: ExistingNoteResolver,
+): string {
   if (Array.isArray(value)) {
     if (value.length === 0) return "";
     if (typeof value[0] === "object" && value[0] !== null) {
@@ -641,7 +659,7 @@ function renderFieldValue(value: unknown, fieldName: string, directoryScheme?: D
       if (fieldName === "classification") {
         return renderClassificationGroups(items, (group) => group.map((item) => renderObject(item, fieldName)).join("\n\n"));
       }
-      const link = (name: string) => makeTargetLink(name, fieldName, directoryScheme);
+      const link = (name: string) => makeTargetLink(name, fieldName, directoryScheme, resolveExisting);
       if (
         ["sub_domains", "sub_issues", "sub_theories"].includes(fieldName)
         && items.some((item) => typeof item.classification_basis === "string" && item.classification_basis.trim())
@@ -663,13 +681,14 @@ export function renderStructuredFields(options: {
   type: CRType;
   fields: Record<string, unknown>;
   directoryScheme?: DirectoryScheme;
+  resolveExisting?: ExistingNoteResolver;
 }): string {
   const lines: string[] = [];
   for (const stage of getWriteStages(options.type)) {
     for (const field of stage.fields) {
       if (!Object.hasOwn(options.fields, field) || options.fields[field] === undefined) continue;
       const heading = FIELD_HEADINGS[field] ?? field;
-      const rendered = renderFieldValue(options.fields[field], field, options.directoryScheme);
+      const rendered = renderFieldValue(options.fields[field], field, options.directoryScheme, options.resolveExisting);
       lines.push(`## ${heading}`);
       lines.push(rendered);
       lines.push("");

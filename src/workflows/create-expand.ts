@@ -16,12 +16,14 @@ import type {
   CRType,
   ChatMessage,
   ChatResponseFormat,
+  ConceptName,
   ConfirmedConcept,
   ConversationContinuation,
   DefineCandidate,
   DefinePreview,
   DirectoryScheme,
   ExpandCandidate,
+  ExpandNoteUpdate,
   IDuplicateStore,
   ILlmClient,
   ILogger,
@@ -35,6 +37,7 @@ import type {
   WriteTaskStageId,
 } from "../shared/types";
 import {
+  conceptNameKey,
   err,
   extractLinkTarget,
   formatCRTimestamp,
@@ -48,6 +51,9 @@ import {
   stripVerifyReport,
   uniqueStrings,
 } from "../shared/utils";
+import type { ExistingNoteResolver } from "../content/renderer";
+import { createAncestorLookup, dropAncestorParents } from "../storage/duplicates";
+import { repointLink } from "./merge";
 import type { TaskExecutionContext, TaskQueue } from "./queue";
 
 // ============================================================================
@@ -100,7 +106,7 @@ export interface RendererPort {
     type: CRType,
     stageId: WriteTaskStageId,
     data: Record<string, unknown>,
-    options?: { directoryScheme?: DirectoryScheme },
+    options?: { directoryScheme?: DirectoryScheme; resolveExisting?: ExistingNoteResolver },
   ): string;
   mergeStageBody(
     existingBody: string,
@@ -148,7 +154,8 @@ export interface CreateConfirmResult {
 
 export interface ExpandConfirmItemResult {
   candidate: ExpandCandidate;
-  result: Result<CreateConfirmResult>;
+  /** 已有笔记只更新上级或链接，不产生创建任务，成功时值为 undefined。 */
+  result: Result<CreateConfirmResult | undefined>;
 }
 
 export interface ReindexSingleResult {
@@ -328,7 +335,7 @@ export class CreateExpandWorkflow {
 
   /**
    * 确认创建概念：
-   * 1) 创建前校验 tag 与 write 模型可用；
+   * 1) 创建前校验 tag 与 write 模型可用，且同类型下没有同名笔记；
    * 2) 固定 directoryScheme 与 enableAutoVerify 快照；
    * 3) 创建 seed 笔记（拒绝覆盖）；
    * 4) 入队写作阶段任务（完成后并行执行 tag + reindex，并按快照决定是否入队 verify）。
@@ -353,6 +360,14 @@ export class CreateExpandWorkflow {
     const stages = getWriteStages(concept.type);
     if (stages.length === 0) {
       return err("E101_INVALID_INPUT", `类型 ${concept.type} 没有可用写作阶段`);
+    }
+
+    const sameName = this.findSameNameNote(concept.type, concept.name);
+    if (sameName) {
+      return err(
+        "E302_FILE_ALREADY_EXISTS",
+        `已有同名笔记「${sameName.name}」，没有重复创建。如果确实是另一个概念，请换一个中文名再创建。`,
+      );
     }
 
     const created = await this.deps.notesStore.createSeedNote(concept, directorySchemeSnapshot);
@@ -497,7 +512,14 @@ export class CreateExpandWorkflow {
         concept.type,
         stage.id as WriteTaskStageId,
         sanitized,
-        { directoryScheme },
+        {
+          directoryScheme,
+          resolveExisting: (type, name) => {
+            // 自动改写链接没有人工确认，英文名也对得上才算同一概念。
+            const found = this.findSameNameNote(type, parseConceptName(name), true);
+            return found && found.file.path !== file.path ? { path: found.file.path, name: found.name } : undefined;
+          },
+        },
       );
 
       // 使用按文件互斥锁渐进写回，保留 frontmatter 与用户已有内容。
@@ -746,7 +768,7 @@ export class CreateExpandWorkflow {
     const parentLink = `[[${file.basename}]]`;
 
     if (frontmatter.type === "domain" || frontmatter.type === "issue" || frontmatter.type === "theory") {
-      return ok(this.parseHierarchicalCandidates(frontmatter.type, body, parentLink));
+      return ok(this.parseHierarchicalCandidates(file, frontmatter.type, body, parentLink));
     }
 
     // entity / mechanism：查询相似笔记
@@ -754,6 +776,7 @@ export class CreateExpandWorkflow {
   }
 
   private parseHierarchicalCandidates(
+    source: TFile,
     type: CRType,
     body: string,
     parentLink: string,
@@ -792,17 +815,91 @@ export class CreateExpandWorkflow {
       if (seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
 
-      const exists = Boolean(this.findNoteByTarget(parsed.target));
+      const name = parseConceptName(baseName);
+      const linked = this.findNoteByTarget(parsed.target);
+      const sameName = linked ? undefined : this.findSameNameNote(activeTargetType, name);
+      const exists = Boolean(linked ?? sameName);
+      const update = this.planExistingUpdate(source, activeTargetType, linked ?? sameName?.file, sameName && parsed.target);
       out.push({
-        name: parseConceptName(baseName),
+        name,
         type: activeTargetType,
         coreDefinition: parsed.description ?? "",
         source: "hierarchical-expand",
         parents: [parentLink],
         exists,
+        ...(update ? { update } : {}),
       });
     }
     return out;
+  }
+
+  /** 已有笔记缺少当前笔记这个上级，或正文链接写法对不上时，给出需要的更新；无须改动返回 undefined。 */
+  private planExistingUpdate(
+    source: TFile,
+    type: CRType,
+    existing: TFile | undefined,
+    brokenTarget?: string,
+  ): ExpandNoteUpdate | undefined {
+    if (!existing || existing.path === source.path) return undefined;
+    // 裸名称可能指向同名的其他类型笔记，不能改它的上级。
+    const note = this.deps.notesStore.listKnowledgeFiles(type).find((item) => item.file.path === existing.path);
+    if (!note) return undefined;
+    const parents = this.planParents(source, existing, note.frontmatter.parents);
+    if (!parents && !brokenTarget) return undefined;
+    return {
+      path: existing.path,
+      name: note.frontmatter.name,
+      sourcePath: source.path,
+      ...(brokenTarget ? { brokenTarget } : {}),
+      ...(parents ? { parents } : {}),
+    };
+  }
+
+  /** 把 source 加为 existing 的上级并去掉更上层的；结果没有变化或会成环时返回 undefined。 */
+  private planParents(source: TFile, existing: TFile, current: string[]): string[] | undefined {
+    const { app, notesStore } = this.deps;
+    const sourceId = notesStore.getCruidByPath(source.path);
+    const existingId = notesStore.getCruidByPath(existing.path);
+    if (!sourceId || !existingId) return undefined;
+    if (createAncestorLookup(app, notesStore)(sourceId).has(existingId)) return undefined;
+    const next = dropAncestorParents(app, notesStore, [...current, `[[${source.basename}]]`], existing.path);
+    return next.length === current.length && next.every((parent, i) => parent === current[i]) ? undefined : next;
+  }
+
+  private async updateExisting(update: ExpandNoteUpdate): Promise<Result<undefined>> {
+    const source = this.getTFileByPath(update.sourcePath);
+    const existing = this.getTFileByPath(update.path);
+    if (!source || !existing) return err("E301_FILE_NOT_FOUND", `找不到笔记: ${source ? update.path : update.sourcePath}`);
+    if (update.parents) {
+      const saved = await this.deps.notesStore.updateFrontmatter(existing, (fm) => {
+        const current = Array.isArray(fm.parents) ? fm.parents.filter((v): v is string => typeof v === "string") : [];
+        // 按写入时的上级重新计算，不覆盖列出候选之后的改动。
+        fm.parents = this.planParents(source, existing, current) ?? current;
+      });
+      if (!saved.ok) return saved;
+    }
+    if (update.brokenTarget) await this.repointBrokenLinks(source, update.brokenTarget, update);
+    return ok(undefined);
+  }
+
+  /** 把笔记中指向 brokenTarget 且尚未解析的链接改为指向已有笔记，返回改动的链接写法数。 */
+  async repointBrokenLinks(source: TFile, brokenTarget: string, existing: { path: string; name: string }): Promise<number> {
+    const { app } = this.deps;
+    const cache = app.metadataCache.getFileCache(source);
+    const replacements = new Map<string, string>();
+    for (const link of [...(cache?.links ?? []), ...(cache?.embeds ?? []), ...(cache?.frontmatterLinks ?? [])]) {
+      const next = repointLink(link.original, brokenTarget.replace(/\.md$/i, ""), existing.path, existing.name);
+      if (!next || next === link.original) continue;
+      if (app.metadataCache.getFirstLinkpathDest?.(extractLinkTarget(link.original), source.path)) continue;
+      replacements.set(link.original, next);
+    }
+    if (replacements.size === 0) return 0;
+    await app.vault.process(source, (current) => {
+      let next = current;
+      for (const [from, to] of replacements) next = next.split(from).join(to);
+      return next;
+    });
+    return replacements.size;
   }
 
   private async buildAbstractCandidates(
@@ -905,10 +1002,14 @@ export class CreateExpandWorkflow {
     return ok(candidates);
   }
 
-  /** 批量确认创建拓展候选项：单项失败不影响后续项，返回逐项结果。 */
+  /** 批量确认拓展候选项：没有笔记的新建，已有笔记的更新上级与链接；单项失败不影响后续项，返回逐项结果。 */
   async confirmExpand(candidates: ExpandCandidate[]): Promise<ExpandConfirmItemResult[]> {
     const results: ExpandConfirmItemResult[] = [];
     for (const candidate of candidates) {
+      if (candidate.update) {
+        results.push({ candidate, result: await this.updateExisting(candidate.update) });
+        continue;
+      }
       const result = await this.confirmCreate({
         type: candidate.type,
         name: candidate.name,
@@ -1093,6 +1194,28 @@ export class CreateExpandWorkflow {
     return this.deps.app.vault.getMarkdownFiles().find(
       (file) => file.basename.toLowerCase() === base,
     );
+  }
+
+  /**
+   * 查找同类型下名称只是写法不同的已有笔记：中文名一致即同名，缺中文名时比英文名。
+   * strict 要求英文名也与对方的英文名或别名一致，用于没有人工确认的场合。
+   */
+  findSameNameNote(type: CRType, name: ConceptName, strict = false): { file: TFile; name: string } | undefined {
+    const zh = conceptNameKey(name.chinese);
+    const en = conceptNameKey(name.english);
+    let fallback: { file: TFile; name: string } | undefined;
+    for (const { file, frontmatter } of this.deps.notesStore.listKnowledgeFiles(type)) {
+      const other = parseConceptName(frontmatter.name);
+      const otherZh = conceptNameKey(other.chinese);
+      const otherEn = conceptNameKey(other.english);
+      const sameEnglish = en !== "" && en === otherEn;
+      if (zh && otherZh ? zh !== otherZh : !sameEnglish) continue;
+      const found = { file, name: frontmatter.name };
+      if (sameEnglish || (!en && !otherEn)) return found;
+      const compatible = !en || !otherEn || frontmatter.aliases.some((alias) => conceptNameKey(alias) === en);
+      if (!strict || compatible) fallback ??= found;
+    }
+    return fallback;
   }
 
   private getTFileByPath(filePath: string): TFile | undefined {

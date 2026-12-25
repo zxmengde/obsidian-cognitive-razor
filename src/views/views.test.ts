@@ -159,7 +159,7 @@ function createMockWorkbenchPort() {
       return () => redlinkListeners.delete(cb);
     },
     batchCreateRedlinks: vi.fn(async (items: Array<{ id: string; type: string }>) =>
-      ok({ succeededIds: items.map((i) => i.id), failed: [] }),
+      ok({ succeededIds: items.map((i) => i.id), relinked: 0, failed: [] }),
     ),
     getActiveFile: () => activeFile,
     getNoteInfo: vi.fn(async (file): Promise<ActiveNoteInfo> => ({
@@ -183,7 +183,7 @@ function createMockWorkbenchPort() {
     openFile: vi.fn(async () => {}),
     openSettings: vi.fn(),
     getExpandCandidates: vi.fn(async () => ok([])),
-    confirmExpand: vi.fn(async (c) => ok({ succeeded: c.length, failed: [] })),
+    confirmExpand: vi.fn(async (c) => ok({ succeeded: c.length, updated: 0, failed: [] })),
     getVerifyIssues: vi.fn(async () => []),
     toggleVerifyIssue: vi.fn(async () => ok(undefined)),
     jumpToVerifyIssue: vi.fn(async () => {}),
@@ -630,6 +630,42 @@ describe("WorkbenchView", () => {
     await view.onClose();
   });
 
+  it("lets existing notes be updated from the expand panel and reports items that were not handled", async () => {
+    const mock = createMockWorkbenchPort();
+    const base = { type: "issue" as const, coreDefinition: "", source: "hierarchical-expand" as const, parents: ["[[形而上学]]"], exists: true };
+    vi.mocked(mock.port.getExpandCandidates).mockResolvedValueOnce(ok([
+      { ...base, name: { chinese: "持存问题", english: "" } },
+      {
+        ...base,
+        name: { chinese: "共相问题", english: "" },
+        update: { path: "共相问题.md", name: "共相问题", sourcePath: "形而上学.md", parents: ["[[形而上学]]"] },
+      },
+    ]));
+    vi.mocked(mock.port.confirmExpand).mockResolvedValueOnce(
+      ok({ succeeded: 0, updated: 1, failed: [{ name: "个体化问题", message: "已有同名笔记" }] }),
+    );
+    const view = new WorkbenchView(new WorkspaceLeaf(), mock.port);
+    await view.onOpen();
+    await view.setActiveFile(makeFile("C-知识库/1-领域/形而上学.md"));
+    const button = (text: string) =>
+      Array.from(view.contentEl.querySelectorAll("button")).find((b) => b.textContent === text)!;
+    button("拓展笔记").click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const boxes = () => Array.from(view.contentEl.querySelectorAll<HTMLInputElement>(".cr-expand-row input"));
+    expect(boxes().map((box) => box.disabled)).toEqual([true, false]);
+    expect(view.contentEl.textContent).toContain("上级改为：形而上学");
+    boxes()[1].checked = true;
+    boxes()[1].dispatchEvent(new Event("change"));
+    button("更新选中（1）").click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(view.contentEl.textContent).toContain("已更新 1 篇已有笔记。");
+    expect(view.contentEl.textContent).toContain("「个体化问题」未处理：已有同名笔记");
+    await view.onClose();
+  });
+
   it("supports define timer + cancel abort clearing input", async () => {
     vi.useFakeTimers();
     const mock = createMockWorkbenchPort();
@@ -712,7 +748,7 @@ describe("WorkbenchView", () => {
     expect(unlockedSelect.disabled).toBe(false);
 
     vi.mocked(mock.port.batchCreateRedlinks).mockResolvedValueOnce(
-      ok({ succeededIds: ["r1"], failed: [{ id: "r2", message: "路径冲突" }] }),
+      ok({ succeededIds: ["r1"], relinked: 0, failed: [{ id: "r2", message: "路径冲突" }] }),
     );
 
     const selectAllBtn = Array.from(view.contentEl.querySelectorAll("button")).find(

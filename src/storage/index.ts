@@ -12,7 +12,7 @@ export { CruidIndex, NotesStore } from "./notes";
 export { VectorStore } from "./vectors";
 export type { VectorStoreOptions } from "./vectors";
 
-export { DuplicateStore, canonicalPairId, createAncestorLookup } from "./duplicates";
+export { DuplicateStore, canonicalPairId, createAncestorLookup, dropAncestorParents } from "./duplicates";
 export type { DuplicateStoreOptions } from "./duplicates";
 
 export { backupAndResetData } from "./maintenance";

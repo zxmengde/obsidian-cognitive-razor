@@ -562,7 +562,12 @@ export class PluginRuntime {
           if (Object.hasOwn(data, field)) filtered[field] = data[field];
         }
         const scheme = options?.directoryScheme ?? this.settingsStore.getSettings().directoryScheme;
-        return renderStructuredFields({ type, fields: filtered, directoryScheme: scheme });
+        return renderStructuredFields({
+          type,
+          fields: filtered,
+          directoryScheme: scheme,
+          resolveExisting: options?.resolveExisting,
+        });
       },
       mergeStageBody: (existingBody, type, stageId, renderedSection) => {
         return mergeBodySections(existingBody, type, stageId, renderedSection);
@@ -726,6 +731,7 @@ export class PluginRuntime {
         const byId = new Map(all.map((c) => [c.id, c]));
         const succeededIds: string[] = [];
         const failed: Array<{ id: string; message: string }> = [];
+        let relinked = 0;
 
         for (const item of items) {
           const candidate = byId.get(item.id);
@@ -734,6 +740,24 @@ export class PluginRuntime {
             continue;
           }
           const parsedName = parseConceptName(candidate.displayName);
+          // 只是写法不同的红链不新建笔记，把引用处的链接改到已有笔记。
+          const existing = this.createExpand.findSameNameNote(item.type, parsedName, true);
+          if (existing) {
+            let changed = 0;
+            for (const sourcePath of candidate.sources) {
+              const source = this.app.vault.getAbstractFileByPath(sourcePath);
+              if (!(source instanceof TFile)) continue;
+              changed += await this.createExpand.repointBrokenLinks(source, candidate.targetPath, {
+                path: existing.file.path,
+                name: existing.name,
+              });
+            }
+            if (changed > 0) {
+              succeededIds.push(item.id);
+              relinked += 1;
+              continue;
+            }
+          }
           const concept: ConfirmedConcept = {
             type: item.type,
             name: parsedName,
@@ -752,7 +776,7 @@ export class PluginRuntime {
             }
           }
         }
-        return ok({ succeededIds, failed });
+        return ok({ succeededIds, relinked, failed });
       },
 
       getActiveFile: () => this.app.workspace.getActiveFile(),
@@ -792,15 +816,17 @@ export class PluginRuntime {
       confirmExpand: async (candidates: ExpandCandidate[]): Promise<Result<ExpandConfirmResult>> => {
         const results = await this.createExpand.confirmExpand(candidates);
         let succeeded = 0;
+        let updated = 0;
         const failed: Array<{ name: string; message: string }> = [];
         for (const item of results) {
           if (item.result.ok) {
-            succeeded += 1;
+            if (item.candidate.update) updated += 1;
+            else succeeded += 1;
           } else {
             failed.push({ name: formatConceptName(item.candidate.name), message: item.result.error.message });
           }
         }
-        return ok({ succeeded, failed });
+        return ok({ succeeded, updated, failed });
       },
 
       getVerifyIssues: async (file: TFile): Promise<VerifyIssue[]> => {

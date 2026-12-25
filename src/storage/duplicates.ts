@@ -63,6 +63,27 @@ export function createAncestorLookup(
   };
 }
 
+/** 只保留最具体的上级：某个上级若是另一上级的祖先，或与前面的上级是同一篇笔记，则去掉。 */
+export function dropAncestorParents(
+  app: App,
+  notes: Pick<INotesStore, "getFileByCruid" | "getCruidByPath">,
+  parents: readonly string[],
+  sourcePath: string,
+): string[] {
+  const ancestorsOf = createAncestorLookup(app, notes);
+  const ids = parents.map((parent) => {
+    const file = app.metadataCache?.getFirstLinkpathDest?.(extractLinkTarget(parent), sourcePath);
+    return file ? notes.getCruidByPath(file.path) : undefined;
+  });
+  return parents.filter((_, index) => {
+    const id = ids[index];
+    if (!id) return true;
+    if (ids.indexOf(id) < index) return false;
+    // 两个上级互为祖先说明层级成环，此时都保留，留给用户处理。
+    return !ids.some((other) => other && other !== id && ancestorsOf(other).has(id) && !ancestorsOf(id).has(other));
+  });
+}
+
 function parseDuplicatePair(value: unknown): DuplicatePair | null {
   if (!isRecord(value)) return null;
   if (typeof value.id !== "string" || !value.id) return null;

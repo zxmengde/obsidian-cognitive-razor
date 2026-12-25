@@ -55,11 +55,15 @@ export interface ConfirmCreateResult {
 
 export interface RedlinkBatchResult {
   succeededIds: string[];
+  /** succeededIds 中没有新建笔记、只把链接改到已有笔记的数量。 */
+  relinked: number;
   failed: Array<{ id: string; message: string }>;
 }
 
 export interface ExpandConfirmResult {
   succeeded: number;
+  /** 没有新建、只更新了上级或链接的已有笔记数。 */
+  updated: number;
   failed: Array<{ name: string; message: string }>;
 }
 
