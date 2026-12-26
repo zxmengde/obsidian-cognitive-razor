@@ -10,7 +10,10 @@
 
 ## 检查
 
-按改动选择相关检查。完整的插件检查与生产构建可依次执行以下命令。
+按改动分层选择检查：
+
+- **增量修改**：优先运行 `npm run check`（改动测试时加 `npm run check:test`）与对应模块的定向单测（例如 `npm test -- src/workflows/workflows.test.ts`），避免每次小改动后反复执行全量 `npm run build` 与全套 Vitest。
+- **里程碑交付 / 真机验收前**：执行一次完整的插件检查与生产构建：
 
 ```sh
 npm run check
