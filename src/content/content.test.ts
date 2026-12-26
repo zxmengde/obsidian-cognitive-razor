@@ -523,6 +523,25 @@ describe("Verify issues parser & atomic toggle", () => {
 });
 
 describe("Patch locator & atomic applier", () => {
+  it("rejects ambiguous overlapping occurrences within a single target", () => {
+    const raw = "同一词组重叠出现：哈哈哈";
+    const items = locatePatches(raw, [{ original: "哈哈", replacement: "笑", reason: "缩写" }]);
+    expect(items[0].applicable).toBe(false);
+    expect(items[0].skipReason).toContain("2 处");
+    expect(previewPatchedContent(raw, items)).toBe(raw);
+  });
+
+  it("protects YAML with trailing whitespace on the delimiter and the body below an empty header", () => {
+    const [yaml] = locatePatches("---\r\nname: 测试\r\n---  \r\n正文", [
+      { original: "name: 测试", replacement: "name: 改动", reason: "标题" },
+    ]);
+    expect(yaml.applicable).toBe(false);
+    const [body] = locatePatches("---\n---\n正文\n---\n末尾", [
+      { original: "正文", replacement: "首段", reason: "标题" },
+    ]);
+    expect(body.applicable).toBe(true);
+  });
+
   it("handles unique, missing, ambiguous, noop, empty, and overlapping patches", () => {
     const raw = [
       "---",

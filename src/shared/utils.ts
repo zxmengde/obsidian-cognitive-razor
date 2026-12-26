@@ -3,7 +3,7 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import type { ConceptName, Err, ErrorCode, Ok, PluginSettings } from "./types";
+import type { ConceptName, Err, ErrorCode, Ok, PatchPreviewItem, PluginSettings } from "./types";
 
 // ============================================================================
 // Result 构造
@@ -140,6 +140,19 @@ export function extractLinkTarget(link: string): string {
 
 export const VERIFY_START = "<!-- cognitive-razor:verify-report -->";
 export const VERIFY_END = "<!-- /cognitive-razor:verify-report -->";
+
+/** 一条核查问题可能对应多处补丁，部分应用时仍需保留为待处理。 */
+export function fullySelectedIssues(items: readonly PatchPreviewItem[]): Set<number> {
+  const complete = new Set<number>();
+  const incomplete = new Set<number>();
+  for (const { patch, applicable, selected } of items) {
+    if (patch.issueIndex === undefined) continue;
+    if (applicable && selected) complete.add(patch.issueIndex);
+    else incomplete.add(patch.issueIndex);
+  }
+  for (const index of incomplete) complete.delete(index);
+  return complete;
+}
 
 export function stripVerifyReport(body: string): string {
   const start = body.indexOf(VERIFY_START);

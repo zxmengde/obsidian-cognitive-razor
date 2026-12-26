@@ -420,9 +420,11 @@ export class VerifyCardsWorkflow {
     if (!validated.ok) return validated;
     const sanitized = sanitizeStructuredValue(validated.value);
     const rawPatches = Array.isArray(sanitized.patches) ? sanitized.patches : [];
-    const normalizedPatches = mode === "revise"
-      ? rawPatches.map(({ issueIndex: _ignored, ...rest }) => rest)
-      : rawPatches;
+    // 提示词只按未处理的问题从 1 编号，审阅和写回使用完整报告中的序号。
+    const normalizedPatches = rawPatches.map(({ issueIndex, ...patch }) => {
+      const issue = issueIndex === undefined ? undefined : issues?.[issueIndex - 1];
+      return issue ? { ...patch, issueIndex: issue.index } : patch;
+    });
 
     const anchored = this.deps.patchPort.anchorPatches(raw, normalizedPatches, issues);
     return ok(anchored);

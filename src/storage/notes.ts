@@ -44,11 +44,11 @@ function readStringArray(value: unknown): string[] | null {
 }
 
 function splitFrontmatter(raw: string): { yaml: string; body: string; eol: string } | null {
-  const eol = raw.includes("\r\n") ? "\r\n" : "\n";
-  const normalized = raw.replace(/\r\n/g, "\n");
-  if (!normalized.startsWith("---\n")) return null;
+  const eol = raw.startsWith("---\r\n") ? "\r\n" : "\n";
+  if (!raw.startsWith("---" + eol)) return null;
 
-  const lines = normalized.split("\n");
+  // 只规范 YAML 的换行，写回属性时正文必须逐字保留。
+  const lines = raw.split("\n");
   let endIndex = -1;
   for (let i = 1; i < lines.length; i++) {
     if (lines[i].trim() === "---") {
@@ -58,7 +58,7 @@ function splitFrontmatter(raw: string): { yaml: string; body: string; eol: strin
   }
   if (endIndex < 0) return null;
 
-  const yaml = lines.slice(1, endIndex).join("\n");
+  const yaml = lines.slice(1, endIndex).join("\n").replace(/\r/g, "");
   const body = lines.slice(endIndex + 1).join("\n");
   return { yaml, body, eol };
 }
@@ -415,7 +415,7 @@ export class NotesStore implements INotesStore {
     try {
       await this.app.vault.process(file, (current) => {
         const eol = current.includes("\r\n") ? "\r\n" : "\n";
-        const normalizedMarked = marked.replace(/\n/g, eol);
+        const normalizedMarked = marked.replace(/\r?\n/g, eol);
         const startIdx = current.indexOf(VERIFY_START);
         const endIdx = startIdx >= 0 ? current.indexOf(VERIFY_END, startIdx + VERIFY_START.length) : -1;
 
@@ -478,7 +478,7 @@ export class NotesStore implements INotesStore {
     if (!frontmatter) {
       return err("E101_INVALID_INPUT", `frontmatter 缺少必填字段或值无效: ${filePath}`);
     }
-    return ok({ frontmatter, body: parts.body });
+    return ok({ frontmatter, body: parts.body.replace(/\r\n/g, "\n") });
   }
 
   private async ensureFolder(folderPath: string): Promise<Result<void>> {

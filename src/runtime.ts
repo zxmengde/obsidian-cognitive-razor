@@ -51,7 +51,7 @@ import type {
   VerifyIssue,
   WriteTaskStageId,
 } from "./shared/types";
-import { err, formatConceptName, ok, sha256Hex } from "./shared/utils";
+import { err, formatConceptName, fullySelectedIssues, ok, sha256Hex } from "./shared/utils";
 import {
   DuplicateStore,
   Logger,
@@ -406,8 +406,9 @@ export class PluginRuntime {
     this.eventRefs.length = 0;
 
     this.mergeEngine.dispose();
-    this.queue.dispose();
+    const queueStopped = this.queue.dispose();
     this.llm.dispose();
+    await queueStopped;
     this.vectorStore.dispose();
     this.notesStore.dispose();
     await this.logger.dispose();
@@ -657,9 +658,7 @@ export class PluginRuntime {
         if (selected.length === 0) {
           return ok({ nextContent: rawContent, appliedCount: 0, resolvedIssueLines: [] });
         }
-        const resolvedIndices = Array.from(
-          new Set(selected.map((p) => p.patch.issueIndex).filter((n): n is number => typeof n === "number")),
-        );
+        const resolvedIndices = fullySelectedIssues(patches);
         let nextContent = previewPatchedContent(rawContent, patches);
         const resolvedIssueLines: number[] = [];
         for (const issueIdx of resolvedIndices) {

@@ -41,7 +41,7 @@ function countNewlines(text: string, end = text.length): number {
  */
 export function extractEditableParts(raw: string): EditableNoteParts {
   let bodyStart = 0;
-  const fmMatch = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(raw);
+  const fmMatch = /^---\r?\n(?:[^\n]*\n)*?[ \t]*---[ \t]*(?:\r?\n|$)/.exec(raw);
   if (fmMatch) bodyStart = fmMatch[0].length;
 
   let bodyEnd = raw.length;
@@ -76,7 +76,8 @@ function findExactOccurrences(body: string, target: string): { offsets: number[]
       const idx = body.indexOf(needle, from);
       if (idx < 0) break;
       found.push(idx);
-      from = idx + Math.max(1, needle.length);
+      // 相邻匹配可以共享字符，跳过整个片段会误判为唯一匹配。
+      from = idx + 1;
     }
     return found;
   };

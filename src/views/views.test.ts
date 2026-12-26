@@ -457,6 +457,27 @@ describe("PatchReviewModal", () => {
     expect(onApplied).toHaveBeenCalledWith(1);
   });
 
+  it("only checks issues whose suggestions are all applicable and selected", async () => {
+    const { port } = createMockWorkbenchPort();
+    const file = makeFile("C-知识库/核查.md");
+    const items = [1, 1, 2, 3, 3].map((issueIndex, index) => ({
+      patch: { issueIndex, original: `片段${index}`, replacement: "修正", reason: "术语" },
+      applicable: index !== 4,
+      selected: true,
+    }));
+    const modal = new PatchReviewModal(new App(), port, {
+      title: "审阅核查修复建议",
+      file,
+      expectedRaw: "正文",
+      items,
+      markVerifyIndices: [1, 2, 3, 4],
+    });
+    modal.open();
+    modal.contentEl.querySelector<HTMLInputElement>('[data-patch-checkbox="1"]')!.click();
+    modal.contentEl.querySelector<HTMLButtonElement>(".mod-cta")!.click();
+    expect(port.applyPatches).toHaveBeenCalledWith(file, "正文", [items[0], items[2], items[3]], [2]);
+  });
+
   it("keeps modal open and shows error on content conflict", async () => {
     const mock = createMockWorkbenchPort();
     vi.mocked(mock.port.applyPatches).mockResolvedValueOnce(
@@ -729,6 +750,61 @@ describe("WorkbenchView", () => {
     await view.onClose();
   });
 
+  it.each([
+    { action: "startVerify", label: "事实核查" },
+    { action: "startCards", label: "生成记忆卡片" },
+  ] as const)("keeps late $action feedback on the originating file", async ({ action, label }) => {
+    const { port } = createMockWorkbenchPort();
+    let finish!: (result: ReturnType<typeof err>) => void;
+    vi.mocked(port[action]).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const view = new WorkbenchView(new WorkspaceLeaf(), port);
+    await view.onOpen();
+    await view.setActiveFile(makeFile("C-知识库/甲.md"));
+    Array.from(view.contentEl.querySelectorAll("button")).find((b) => b.textContent === label)!.click();
+    await view.setActiveFile(makeFile("C-知识库/乙.md"));
+    finish(err("E303_STORAGE_ERROR", "入队失败"));
+    await vi.waitFor(() => expect(noticeMessages.map((n) => n.message)).toContain("「甲」入队失败"));
+    expect(view.contentEl.textContent).not.toContain("入队失败");
+    await view.onClose();
+  });
+
+  it("discards an earlier expansion result if another note's candidates are open", async () => {
+    const { port } = createMockWorkbenchPort();
+    let finish!: (result: ReturnType<typeof err>) => void;
+    vi.mocked(port.getExpandCandidates).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const view = new WorkbenchView(new WorkspaceLeaf(), port);
+    const expand = () => Array.from(view.contentEl.querySelectorAll("button")).find((b) => b.textContent === "拓展笔记")!.click();
+    await view.onOpen();
+    await view.setActiveFile(makeFile("C-知识库/甲.md"));
+    expand();
+    await view.setActiveFile(makeFile("C-知识库/乙.md"));
+    expand();
+    await vi.waitFor(() => expect(view.contentEl.textContent).toContain("未发现可拓展的新概念"));
+    finish(err("E303_STORAGE_ERROR", "甲加载失败"));
+    await Promise.resolve();
+    expect(view.contentEl.textContent).toContain("未发现可拓展的新概念");
+    await view.onClose();
+  });
+
+  it("ignores stale issue data when a previous note finishes loading after the current note", async () => {
+    const { port } = createMockWorkbenchPort();
+    const view = new WorkbenchView(new WorkspaceLeaf(), port);
+    await view.onOpen();
+    const issue = { index: 1, line: 7, checked: false, rawBlock: "内容" };
+    let finish!: (issues: VerifyIssue[]) => void;
+    vi.mocked(port.getVerifyIssues)
+      .mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValueOnce([{ ...issue, title: "乙问题" }]);
+    const firstLoad = view.setActiveFile(makeFile("C-知识库/甲.md"));
+    await vi.waitFor(() => expect(port.getVerifyIssues).toHaveBeenCalledOnce());
+    await view.setActiveFile(makeFile("C-知识库/乙.md"));
+    finish([{ ...issue, title: "甲问题" }]);
+    await firstLoad;
+    Array.from(view.contentEl.querySelectorAll("button")).find((b) => b.textContent === "局部修订")!.click();
+    expect(view.contentEl.querySelector(".cr-verify-issue__title")?.textContent).toBe("乙问题");
+    await view.onClose();
+  });
+
   describe.each([
     { action: "generateRevise", panel: ".cr-revise-panel", title: "审阅局部修订建议" },
     { action: "generateVerifyFix", panel: ".cr-verify-issues", title: "审阅核查修复建议" },
@@ -812,6 +888,28 @@ describe("WorkbenchView", () => {
       await vi.waitFor(() => expect(view.contentEl.textContent).toContain("生成失败"));
       expect(submit().disabled).toBe(false);
       expect(noticeMessages).toHaveLength(0);
+      await view.onClose();
+    });
+
+    it("clears busy state and surfaces inline error when generation throws unexpectedly", async () => {
+      const { port } = createMockWorkbenchPort();
+      vi.mocked(port.getVerifyIssues).mockResolvedValue([
+        { index: 1, line: 10, title: "术语", checked: false, rawBlock: "术语" },
+      ]);
+      vi.mocked(port[action]).mockRejectedValueOnce(new Error("意外异常"));
+      const view = new WorkbenchView(new WorkspaceLeaf(), port);
+      await view.onOpen();
+      await view.setActiveFile(fileA);
+      if (action === "generateRevise") {
+        Array.from(view.contentEl.querySelectorAll("button")).find((b) => b.textContent === "局部修订")!.click();
+        const area = view.contentEl.querySelector<HTMLTextAreaElement>("textarea.cr-revise-input")!;
+        area.value = "修正术语";
+        area.dispatchEvent(new Event("input"));
+      }
+      const submit = () => view.contentEl.querySelector<HTMLButtonElement>(`${panel} button.mod-cta`)!;
+      submit().click();
+      await vi.waitFor(() => expect(view.contentEl.textContent).toContain("意外异常"));
+      expect(submit().disabled).toBe(false);
       await view.onClose();
     });
   });

@@ -1180,6 +1180,39 @@ describe("VerifyCardsWorkflow", () => {
     await queue.dispose();
   });
 
+  it("maps the model's one-based positions back to the unchecked issues in the full report", async () => {
+    const settingsStore = makeSettingsStore();
+    const vault = createMemoryVault();
+    const queue = new TaskQueue({ pluginDir: tmpDir, settingsStore, logger: makeLogger() });
+    const llm = createMockLlm(settingsStore, {
+      chat: async () => ok({
+        content: JSON.stringify({
+          patches: [
+            { issueIndex: 1, original: "旧句", replacement: "新句", reason: "修正" },
+          ],
+        }),
+      }),
+    });
+    const file = vault.setFile(
+      "C-知识库/核查.md",
+      '---\ncruid: "u3"\ntype: entity\nname: "核查"\nstatus: draft\ncreated: "2026-01-01 00:00:00"\nupdated: "2026-01-01 00:00:00"\naliases: []\ntags: []\nparents: []\n---\n旧句\n',
+    );
+    const svc = new VerifyCardsWorkflow({
+      app: vault.app,
+      settingsStore,
+      notesStore: vault.notesStore,
+      llm,
+      queue,
+      ...createMockPorts(),
+      logger: makeLogger(),
+    });
+    const result = await svc.generateVerifyFixPatches(file, [
+      { index: 3, line: 10, title: "措辞", rawBlock: "旧句", checked: false },
+    ]);
+    expect(result).toMatchObject({ ok: true, value: [{ patch: { issueIndex: 3 } }] });
+    await queue.dispose();
+  });
+
   it("forces webSearch and responseContinuation off for revise patches and formats positioned citations", async () => {
     const settingsStore = makeSettingsStore();
     const vault = createMemoryVault();

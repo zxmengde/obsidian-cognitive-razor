@@ -17,13 +17,14 @@ import {
   type ExpandCandidate,
   type NoteState,
   type QueueSnapshot,
+  type Result,
   type TaskRecord,
   type VerifyIssue,
 } from "../shared/types";
-import { extractLinkTarget, formatConceptName } from "../shared/utils";
+import { err, extractLinkTarget, formatConceptName } from "../shared/utils";
 import { MergeModal } from "./merge-modal";
 import { PatchReviewModal } from "./patch-review-modal";
-import type { ActiveNoteInfo, DuplicatePairView, WorkbenchPort } from "./port";
+import type { ActiveNoteInfo, DuplicatePairView, VerifyFixResult, WorkbenchPort } from "./port";
 
 export const VIEW_TYPE_CR_WORKBENCH = "cr-workbench";
 
@@ -115,6 +116,7 @@ export class WorkbenchView extends ItemView {
   private expandCandidates: ExpandCandidate[] = [];
   private expandChecked = new Set<number>();
   private expandLoading = false;
+  private expandLoadSeq = 0;
   private expandError = "";
   /** 按文件路径保留未提交的局部修订草稿，切换笔记或收起面板不丢失。 */
   private readonly reviseDrafts = new Map<string, string>();
@@ -223,6 +225,8 @@ export class WorkbenchView extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    this.activeFile = null;
+    this.activeNoteLoadSeq++;
     this.stopDefineTimer();
     if (this.defineAbort) {
       this.defineAbort.abort();
@@ -244,6 +248,8 @@ export class WorkbenchView extends ItemView {
     }
     this.activeFile = file;
     if (prevPath !== nextPath) {
+      this.activeNoteInfo = null;
+      this.verifyIssues = [];
       this.inlinePanel = "none";
       this.selectedVerifyIndex = null;
       this.expandCandidates = [];
@@ -251,27 +257,20 @@ export class WorkbenchView extends ItemView {
       this.expandError = "";
       this.noteFeedback = "";
       this.noteFeedbackError = false;
-    }
-    if (!file) {
-      this.activeNoteInfo = null;
-      this.verifyIssues = [];
       this.renderNoteSection();
-      return;
     }
-    await this.loadActiveNote(file);
+    if (file) await this.loadActiveNote(file);
   }
 
   private async loadActiveNote(file: TFile): Promise<void> {
+    if (this.activeFile?.path !== file.path) return;
     const seq = ++this.activeNoteLoadSeq;
     const info = await this.port.getNoteInfo(file);
-    if (seq !== this.activeNoteLoadSeq) return;
+    if (seq !== this.activeNoteLoadSeq || this.activeFile?.path !== file.path) return;
+    const issues = info.isKnowledgeNote ? await this.port.getVerifyIssues(file) : [];
+    if (seq !== this.activeNoteLoadSeq || this.activeFile?.path !== file.path) return;
     this.activeNoteInfo = info;
-    if (info.isKnowledgeNote) {
-      this.verifyIssues = await this.port.getVerifyIssues(file);
-    } else {
-      this.verifyIssues = [];
-    }
-    if (seq !== this.activeNoteLoadSeq) return;
+    this.verifyIssues = issues;
     this.renderNoteSection();
   }
 
@@ -654,7 +653,7 @@ export class WorkbenchView extends ItemView {
 
     // 互斥的共享内联面板槽（Expand 或 Revise）
     if (this.inlinePanel === "expand") {
-      this.renderExpandPanel(el);
+      this.renderExpandPanel(el, info.file);
     } else if (this.inlinePanel === "revise") {
       this.renderRevisePanel(el, info.file);
     }
@@ -665,7 +664,18 @@ export class WorkbenchView extends ItemView {
     }
   }
 
+  private showNoteFeedback(file: TFile, message: string, isError: boolean): void {
+    if (this.activeFile?.path !== file.path) {
+      new Notice(`「${file.basename}」${message}`);
+      return;
+    }
+    this.noteFeedback = message;
+    this.noteFeedbackError = isError;
+    this.renderNoteSection();
+  }
+
   private async loadExpandCandidates(file: TFile): Promise<void> {
+    const seq = ++this.expandLoadSeq;
     this.expandLoading = true;
     this.expandError = "";
     this.expandCandidates = [];
@@ -673,6 +683,7 @@ export class WorkbenchView extends ItemView {
     this.renderNoteSection();
 
     const result = await this.port.getExpandCandidates(file);
+    if (seq !== this.expandLoadSeq || this.activeFile?.path !== file.path || this.inlinePanel !== "expand") return;
     this.expandLoading = false;
     if (!result.ok) {
       this.expandError = result.error.message;
@@ -682,7 +693,7 @@ export class WorkbenchView extends ItemView {
     this.renderNoteSection();
   }
 
-  private renderExpandPanel(parent: HTMLElement): void {
+  private renderExpandPanel(parent: HTMLElement, file: TFile): void {
     const panel = parent.createDiv({ cls: "cr-inline-panel cr-expand-panel" });
     const actionableIndices: number[] = [];
     this.expandCandidates.forEach((candidate, idx) => {
@@ -836,26 +847,26 @@ export class WorkbenchView extends ItemView {
     });
     confirmBtn.disabled = selected.length === 0;
     confirmBtn.addEventListener("click", () => {
-      void this.submitExpand(selected);
+      void this.submitExpand(file, selected);
     });
   }
 
-  private async submitExpand(selected: ExpandCandidate[]): Promise<void> {
+  private async submitExpand(file: TFile, selected: ExpandCandidate[]): Promise<void> {
     const result = await this.port.confirmExpand(selected);
     if (!result.ok) {
-      this.noteFeedback = result.error.message;
-      this.noteFeedbackError = true;
-    } else {
-      const { succeeded, updated, failed } = result.value;
-      this.noteFeedback = [
-        ...(succeeded > 0 ? [`已启动 ${succeeded} 个拓展创建任务。`] : []),
-        ...(updated > 0 ? [`已更新 ${updated} 篇已有笔记。`] : []),
-        ...failed.map((item) => `「${item.name}」未处理：${item.message}`),
-      ].join("");
-      this.noteFeedbackError = failed.length > 0;
+      this.showNoteFeedback(file, result.error.message, true);
+      return;
+    }
+    const { succeeded, updated, failed } = result.value;
+    const feedback = [
+      ...(succeeded > 0 ? [`已启动 ${succeeded} 个拓展创建任务。`] : []),
+      ...(updated > 0 ? [`已更新 ${updated} 篇已有笔记。`] : []),
+      ...failed.map((item) => `「${item.name}」未处理：${item.message}`),
+    ].join("");
+    if (this.activeFile?.path === file.path && this.inlinePanel === "expand") {
       this.inlinePanel = "none";
     }
-    this.renderNoteSection();
+    this.showNoteFeedback(file, feedback, failed.length > 0);
   }
 
   private renderRevisePanel(parent: HTMLElement, file: TFile): void {
@@ -889,7 +900,7 @@ export class WorkbenchView extends ItemView {
     textarea.addEventListener("keydown", (evt) => {
       if ((evt.ctrlKey || evt.metaKey) && evt.key === "Enter") {
         evt.preventDefault();
-        void this.submitRevise(file);
+        void this.submitPatches(file);
       }
     });
 
@@ -902,76 +913,65 @@ export class WorkbenchView extends ItemView {
     });
     submitBtn.disabled = busy;
     submitBtn.addEventListener("click", () => {
-      void this.submitRevise(file);
+      void this.submitPatches(file);
     });
   }
 
-  private async submitRevise(file: TFile): Promise<void> {
-    const instruction = (this.reviseDrafts.get(file.path) ?? "").trim();
-    if (!instruction || this.reviseBusyPaths.has(file.path)) return;
+  private async submitPatches(file: TFile, issues?: VerifyIssue[]): Promise<void> {
+    const path = file.path;
+    const busyPaths = issues ? this.verifyFixBusyPaths : this.reviseBusyPaths;
+    if (this.activeFile?.path !== path || busyPaths.has(path)) return;
+    const instruction = (this.reviseDrafts.get(path) ?? "").trim();
+    if (issues ? issues.length === 0 : !instruction) return;
 
-    this.reviseBusyPaths.add(file.path);
-    if (this.activeFile?.path === file.path) {
-      this.noteFeedback = "";
-      this.noteFeedbackError = false;
-      this.renderNoteSection();
+    busyPaths.add(path);
+    this.noteFeedback = "";
+    this.noteFeedbackError = false;
+    this.renderNoteSection();
+
+    let result: Result<VerifyFixResult>;
+    try {
+      result = issues
+        ? await this.port.generateVerifyFix(file, issues)
+        : await this.port.generateRevise(file, instruction);
+    } catch (cause) {
+      result = err("E500_INTERNAL_ERROR", cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      busyPaths.delete(path);
     }
 
-    const result = await this.port.generateRevise(file, instruction);
-    this.reviseBusyPaths.delete(file.path);
-
+    const isActive = this.activeFile?.path === file.path;
     if (!result.ok) {
-      if (this.activeFile?.path === file.path) {
-        this.noteFeedback = result.error.message;
-        this.noteFeedbackError = true;
-        this.renderNoteSection();
-      } else {
-        new Notice(`「${file.basename}」生成修改建议失败：${result.error.message}`);
-      }
+      const message = isActive ? result.error.message : `生成修改建议失败：${result.error.message}`;
+      this.showNoteFeedback(file, message, true);
       return;
     }
 
-    if (this.activeFile?.path === file.path) {
-      this.renderNoteSection();
-    }
+    if (isActive) this.renderNoteSection();
     new PatchReviewModal(this.app, this.port, {
-      title: `审阅局部修订建议 · ${file.basename}`,
+      title: `${issues ? "审阅核查修复建议" : "审阅局部修订建议"} · ${file.basename}`,
       file,
       expectedRaw: result.value.expectedRaw,
       items: result.value.items,
+      markVerifyIndices: issues?.map((issue) => issue.index),
       onApplied: () => {
-        this.reviseDrafts.delete(file.path);
-        if (this.activeFile?.path === file.path) {
-          this.inlinePanel = "none";
-          void this.loadActiveNote(file);
-        }
+        if (!issues) this.reviseDrafts.delete(path);
+        if (this.activeFile?.path !== file.path) return;
+        if (!issues) this.inlinePanel = "none";
+        void this.loadActiveNote(file);
       },
     }).open();
   }
 
   private async triggerVerify(file: TFile): Promise<void> {
     const result = await this.port.startVerify(file);
-    if (!result.ok) {
-      this.noteFeedback = result.error.message;
-      this.noteFeedbackError = true;
-    } else {
-      this.noteFeedback = "已加入事实核查队列。";
-      this.noteFeedbackError = false;
-    }
-    this.renderNoteSection();
+    this.showNoteFeedback(file, result.ok ? "已加入事实核查队列。" : result.error.message, !result.ok);
   }
 
   private async triggerCards(file: TFile): Promise<void> {
     const result = await this.port.startCards(file);
-    if (!result.ok) {
-      this.noteFeedback = result.error.message;
-      this.noteFeedbackError = true;
-    } else {
-      this.noteFeedback = "记忆卡片任务已入队。";
-      this.noteFeedbackError = false;
-      void this.loadActiveNote(file);
-    }
-    this.renderNoteSection();
+    this.showNoteFeedback(file, result.ok ? "记忆卡片任务已入队。" : result.error.message, !result.ok);
+    if (result.ok) void this.loadActiveNote(file);
   }
 
   private renderVerifyIssues(parent: HTMLElement, file: TFile): void {
@@ -990,7 +990,7 @@ export class WorkbenchView extends ItemView {
     fixBtn.disabled = busy || unchecked.length === 0 || !writeAvail.available;
     if (!writeAvail.available && writeAvail.reason) fixBtn.title = writeAvail.reason;
     fixBtn.addEventListener("click", () => {
-      void this.submitVerifyFix(file, unchecked);
+      void this.submitPatches(file, unchecked);
     });
 
     const list = wrap.createDiv({ cls: "cr-verify-issues__list" });
@@ -1027,46 +1027,6 @@ export class WorkbenchView extends ItemView {
       new Notice(result.error.message);
     }
     await this.loadActiveNote(file);
-  }
-
-  private async submitVerifyFix(file: TFile, issues: VerifyIssue[]): Promise<void> {
-    if (this.verifyFixBusyPaths.has(file.path) || issues.length === 0) return;
-    this.verifyFixBusyPaths.add(file.path);
-    if (this.activeFile?.path === file.path) {
-      this.noteFeedback = "";
-      this.noteFeedbackError = false;
-      this.renderNoteSection();
-    }
-
-    const result = await this.port.generateVerifyFix(file, issues);
-    this.verifyFixBusyPaths.delete(file.path);
-
-    if (!result.ok) {
-      if (this.activeFile?.path === file.path) {
-        this.noteFeedback = result.error.message;
-        this.noteFeedbackError = true;
-        this.renderNoteSection();
-      } else {
-        new Notice(`「${file.basename}」生成修改建议失败：${result.error.message}`);
-      }
-      return;
-    }
-
-    if (this.activeFile?.path === file.path) {
-      this.renderNoteSection();
-    }
-    new PatchReviewModal(this.app, this.port, {
-      title: `审阅核查修复建议 · ${file.basename}`,
-      file,
-      expectedRaw: result.value.expectedRaw,
-      items: result.value.items,
-      markVerifyIndices: issues.map((i) => i.index),
-      onApplied: () => {
-        if (this.activeFile?.path === file.path) {
-          void this.loadActiveNote(file);
-        }
-      },
-    }).open();
   }
 
   // ==========================================================================

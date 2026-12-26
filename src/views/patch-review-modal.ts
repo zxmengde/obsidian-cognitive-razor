@@ -5,6 +5,7 @@
 
 import { type App, Modal, Notice, type TFile } from "obsidian";
 import type { PatchPreviewItem } from "../shared/types";
+import { fullySelectedIssues } from "../shared/utils";
 import type { WorkbenchPort } from "./port";
 
 export interface PatchReviewModalOptions {
@@ -203,11 +204,12 @@ export class PatchReviewModal extends Modal {
     this.setFeedback("");
     this.updateApplyButton();
 
+    const complete = fullySelectedIssues(this.items);
     const result = await this.port.applyPatches(
       this.options.file,
       this.options.expectedRaw,
       selected,
-      this.options.markVerifyIndices,
+      this.options.markVerifyIndices?.filter((index) => complete.has(index)),
     );
 
     this.applying = false;

@@ -384,6 +384,23 @@ describe("SettingsStore", () => {
 });
 
 describe("NotesStore", () => {
+  it("preserves CRLF and mixed line endings outside a replaced report and during frontmatter updates", async () => {
+    const mock = createMockApp({ withProcessFrontMatter: false });
+    const store = new NotesStore(mock.app);
+    const prefix = "正文一。\r\n\r\n正文二。\n";
+    const suffix = "\r\n\r\n附录。\r\n";
+    const file = await mock.app.vault.create(
+      "核查.md",
+      `---\r\nstatus: draft\r\n---\r\n${prefix}${VERIFY_START}\r\n旧报告\r\n${VERIFY_END}${suffix}`,
+    );
+    const report = "## 事实核查报告\r\n\r\n1. [ ] 待核实";
+    const body = `${prefix}${VERIFY_START}\r\n${report}\r\n${VERIFY_END}${suffix}`;
+    expect((await store.writeVerifiedReport(file, report)).ok).toBe(true);
+    expect(await mock.app.vault.cachedRead(file)).toContain(`---\r\n${body}`);
+    expect((await store.markEvergreen(file)).ok).toBe(true);
+    expect(await mock.app.vault.cachedRead(file)).toContain(`---\r\n${body}`);
+  });
+
   it("creates seed notes, refuses overwrite, and tracks cruid index updates", async () => {
     const mock = createMockApp({ withProcessFrontMatter: true, withTrashFile: true });
     const store = new NotesStore(mock.app);
