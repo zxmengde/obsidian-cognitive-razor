@@ -118,11 +118,11 @@ export class WorkbenchView extends ItemView {
   private expandError = "";
   /** 按文件路径保留未提交的局部修订草稿，切换笔记或收起面板不丢失。 */
   private readonly reviseDrafts = new Map<string, string>();
-  private reviseBusy = false;
+  private readonly reviseBusyPaths = new Set<string>();
   private noteFeedback = "";
   private noteFeedbackError = false;
   private verifyIssues: VerifyIssue[] = [];
-  private verifyFixBusy = false;
+  private readonly verifyFixBusyPaths = new Set<string>();
   private selectedVerifyIndex: number | null = null;
 
   // ---- 队列状态 ----
@@ -880,8 +880,9 @@ export class WorkbenchView extends ItemView {
         "aria-label": "局部修订要求",
       },
     });
+    const busy = this.reviseBusyPaths.has(file.path);
     textarea.value = this.reviseDrafts.get(file.path) ?? "";
-    textarea.disabled = this.reviseBusy;
+    textarea.disabled = busy;
     textarea.addEventListener("input", () => {
       this.reviseDrafts.set(file.path, textarea.value);
     });
@@ -896,10 +897,10 @@ export class WorkbenchView extends ItemView {
     footer.createSpan({ cls: "cr-muted-hint", text: "草稿按笔记自动保留" });
     const submitBtn = footer.createEl("button", {
       cls: "mod-cta cr-wb-mini-btn",
-      text: this.reviseBusy ? "正在生成…" : "生成修改建议",
+      text: busy ? "正在生成…" : "生成修改建议",
       attr: { type: "button" },
     });
-    submitBtn.disabled = this.reviseBusy;
+    submitBtn.disabled = busy;
     submitBtn.addEventListener("click", () => {
       void this.submitRevise(file);
     });
@@ -907,33 +908,43 @@ export class WorkbenchView extends ItemView {
 
   private async submitRevise(file: TFile): Promise<void> {
     const instruction = (this.reviseDrafts.get(file.path) ?? "").trim();
-    if (!instruction || this.reviseBusy) return;
+    if (!instruction || this.reviseBusyPaths.has(file.path)) return;
 
-    this.reviseBusy = true;
-    this.noteFeedback = "";
-    this.noteFeedbackError = false;
-    this.renderNoteSection();
+    this.reviseBusyPaths.add(file.path);
+    if (this.activeFile?.path === file.path) {
+      this.noteFeedback = "";
+      this.noteFeedbackError = false;
+      this.renderNoteSection();
+    }
 
     const result = await this.port.generateRevise(file, instruction);
-    this.reviseBusy = false;
+    this.reviseBusyPaths.delete(file.path);
 
     if (!result.ok) {
-      this.noteFeedback = result.error.message;
-      this.noteFeedbackError = true;
-      this.renderNoteSection();
+      if (this.activeFile?.path === file.path) {
+        this.noteFeedback = result.error.message;
+        this.noteFeedbackError = true;
+        this.renderNoteSection();
+      } else {
+        new Notice(`「${file.basename}」生成修改建议失败：${result.error.message}`);
+      }
       return;
     }
 
-    this.renderNoteSection();
+    if (this.activeFile?.path === file.path) {
+      this.renderNoteSection();
+    }
     new PatchReviewModal(this.app, this.port, {
-      title: "审阅局部修订建议",
+      title: `审阅局部修订建议 · ${file.basename}`,
       file,
       expectedRaw: result.value.expectedRaw,
       items: result.value.items,
       onApplied: () => {
         this.reviseDrafts.delete(file.path);
-        this.inlinePanel = "none";
-        void this.loadActiveNote(file);
+        if (this.activeFile?.path === file.path) {
+          this.inlinePanel = "none";
+          void this.loadActiveNote(file);
+        }
       },
     }).open();
   }
@@ -970,12 +981,13 @@ export class WorkbenchView extends ItemView {
     head.createSpan({ text: `核查问题（未处理 ${unchecked.length}/${this.verifyIssues.length}）` });
 
     const writeAvail = this.port.getTaskAvailability("write");
+    const busy = this.verifyFixBusyPaths.has(file.path);
     const fixBtn = head.createEl("button", {
       cls: "cr-wb-mini-btn mod-cta",
-      text: this.verifyFixBusy ? "生成中…" : "生成修改建议",
+      text: busy ? "生成中…" : "生成修改建议",
       attr: { type: "button" },
     });
-    fixBtn.disabled = this.verifyFixBusy || unchecked.length === 0 || !writeAvail.available;
+    fixBtn.disabled = busy || unchecked.length === 0 || !writeAvail.available;
     if (!writeAvail.available && writeAvail.reason) fixBtn.title = writeAvail.reason;
     fixBtn.addEventListener("click", () => {
       void this.submitVerifyFix(file, unchecked);
@@ -1018,29 +1030,41 @@ export class WorkbenchView extends ItemView {
   }
 
   private async submitVerifyFix(file: TFile, issues: VerifyIssue[]): Promise<void> {
-    if (this.verifyFixBusy || issues.length === 0) return;
-    this.verifyFixBusy = true;
-    this.renderNoteSection();
+    if (this.verifyFixBusyPaths.has(file.path) || issues.length === 0) return;
+    this.verifyFixBusyPaths.add(file.path);
+    if (this.activeFile?.path === file.path) {
+      this.noteFeedback = "";
+      this.noteFeedbackError = false;
+      this.renderNoteSection();
+    }
 
     const result = await this.port.generateVerifyFix(file, issues);
-    this.verifyFixBusy = false;
-    this.renderNoteSection();
+    this.verifyFixBusyPaths.delete(file.path);
 
     if (!result.ok) {
-      this.noteFeedback = result.error.message;
-      this.noteFeedbackError = true;
-      this.renderNoteSection();
+      if (this.activeFile?.path === file.path) {
+        this.noteFeedback = result.error.message;
+        this.noteFeedbackError = true;
+        this.renderNoteSection();
+      } else {
+        new Notice(`「${file.basename}」生成修改建议失败：${result.error.message}`);
+      }
       return;
     }
 
+    if (this.activeFile?.path === file.path) {
+      this.renderNoteSection();
+    }
     new PatchReviewModal(this.app, this.port, {
-      title: "审阅核查修复建议",
+      title: `审阅核查修复建议 · ${file.basename}`,
       file,
       expectedRaw: result.value.expectedRaw,
       items: result.value.items,
       markVerifyIndices: issues.map((i) => i.index),
       onApplied: () => {
-        void this.loadActiveNote(file);
+        if (this.activeFile?.path === file.path) {
+          void this.loadActiveNote(file);
+        }
       },
     }).open();
   }

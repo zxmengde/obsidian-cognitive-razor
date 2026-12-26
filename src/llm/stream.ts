@@ -1075,17 +1075,17 @@ export function createRendererStreamRequester(
         firstResponseMs = Date.now() - startedAt;
         phase = "after-response";
         resetIdle();
-        if (response.type === "opaque" || response.type === "opaqueredirect" || response.status === 0 || !response.body) {
+        if (response.type === "opaque" || response.type === "opaqueredirect" || response.status === 0 || (!response.body && response.ok)) {
           throw new Error("Opaque or empty response body");
         }
-        reader = response.body.getReader();
+        reader = response.body?.getReader();
         const decoder = new TextDecoder();
         const terminal = createStreamCompletionTracker(input.protocol);
         const progress = createProgressTracker(input.protocol, input.onProgress);
         let terminalReached = false;
         let joinedBody: string | undefined;
 
-        while (!settled) {
+        while (!settled && reader) {
           const part = await reader.read();
           if (settled) return;
           if (part.done) break;

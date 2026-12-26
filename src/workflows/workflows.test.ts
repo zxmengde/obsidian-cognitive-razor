@@ -572,6 +572,7 @@ describe("TaskQueue", () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     await rm(tmpDir, { recursive: true, force: true });
   });
 
@@ -762,6 +763,135 @@ describe("TaskQueue", () => {
     await queue.resume();
     await queue.drain();
     expect(ran).toEqual(["after-resume"]);
+    await queue.dispose();
+  });
+
+  it.each([1, 2])("cools only the affected stage at concurrency %i and clears timers on dispose", async (concurrency) => {
+    vi.useFakeTimers();
+    const queue = new TaskQueue({
+      pluginDir: tmpDir,
+      settingsStore: makeSettingsStore({ concurrency }),
+      logger: makeLogger(),
+    });
+    const started: string[] = [];
+    queue.registerExecutor("verify", async (task) => {
+      started.push(task.stageId);
+      return err("E202_RATE_LIMITED", "限流", { retryAfterMs: 30_000 });
+    });
+    queue.registerExecutor("tag", async (task) => {
+      started.push(task.stageId);
+      return ok(undefined);
+    });
+
+    await queue.enqueue({ nodeId: "verify-node", stageId: "verify" });
+    await queue.drain();
+    await queue.enqueue({ nodeId: "verify-next", stageId: "verify" });
+    await queue.enqueue({ nodeId: "tag-node", stageId: "tag" });
+    await queue.enqueue({ nodeId: "verify-last", stageId: "verify" });
+    await queue.drain();
+
+    vi.advanceTimersByTime(29_999);
+    expect(started).toEqual(["verify", "tag"]);
+    expect(queue.getSnapshot().tasks.find((task) => task.stageId === "tag")?.state).toBe("completed");
+    vi.advanceTimersByTime(1);
+    await queue.drain();
+    expect(started).toEqual(["verify", "tag", "verify"]);
+    expect(vi.getTimerCount()).toBe(1);
+    await queue.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(60_000);
+    expect(started).toHaveLength(3);
+  });
+
+  it("pauses once after three consecutive limited tasks, preserves pending work and resets on resume", async () => {
+    vi.useFakeTimers();
+    const onRateLimitPause = vi.fn();
+    const queue = new TaskQueue({
+      pluginDir: tmpDir,
+      settingsStore: makeSettingsStore({ concurrency: 1 }),
+      logger: makeLogger(),
+      onRateLimitPause,
+    });
+    queue.registerExecutor("verify", async () => err("E202_RATE_LIMITED", "限流"));
+
+    await queue.pause();
+    for (let n = 1; n <= 34; n++) {
+      await queue.enqueue({ nodeId: `verify-${n}`, stageId: "verify" });
+    }
+    await queue.resume();
+
+    await queue.drain();
+    expect(queue.getSnapshot().tasks.filter((task) => task.state === "failed")).toHaveLength(1);
+    expect(queue.getSnapshot().paused).toBe(false);
+
+    vi.advanceTimersByTime(15_000);
+    await queue.drain();
+    vi.advanceTimersByTime(29_999);
+    expect(queue.getSnapshot().tasks.filter((task) => task.state === "failed")).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    await queue.drain();
+
+    expect(queue.getSnapshot().paused).toBe(true);
+    expect(onRateLimitPause).toHaveBeenCalledWith("verify", 3);
+    expect(queue.getSnapshot().tasks.filter((task) => task.state === "failed")).toHaveLength(3);
+    expect(queue.getSnapshot().tasks.filter((task) => task.state === "pending")).toHaveLength(31);
+    expect(JSON.parse(await readFile(path.join(tmpDir, QUEUE_STATE_RELATIVE_PATH), "utf8"))).toMatchObject({ paused: true });
+    expect(vi.getTimerCount()).toBe(0);
+
+    await queue.resume();
+    await queue.drain();
+    expect(queue.getSnapshot().tasks.filter((task) => task.state === "failed")).toHaveLength(4);
+    vi.advanceTimersByTime(15_000);
+    await queue.drain();
+    expect(queue.getSnapshot().tasks.filter((task) => task.state === "failed")).toHaveLength(5);
+    expect(queue.getSnapshot().paused).toBe(false);
+    expect(onRateLimitPause).toHaveBeenCalledTimes(1);
+    await queue.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("resets on same-stage success and limits the cooldown to one minute", async () => {
+    vi.useFakeTimers();
+    const queue = new TaskQueue({ pluginDir: tmpDir, settingsStore: makeSettingsStore({ concurrency: 1 }), logger: makeLogger() });
+    const started: string[] = [];
+    queue.registerExecutor("verify", async ({ nodeId }) => {
+      started.push(nodeId);
+      if (nodeId === "success") return ok(undefined);
+      return err("E202_RATE_LIMITED", "限流", { retryAfterMs: nodeId === "first" ? 120_000 : 0 });
+    });
+    await queue.pause();
+    for (const nodeId of ["first", "success", "second", "third", "fourth"]) {
+      await queue.enqueue({ nodeId, stageId: "verify" });
+    }
+    await queue.resume();
+    await queue.drain();
+    vi.advanceTimersByTime(59_999);
+    expect(started).toEqual(["first"]);
+    vi.advanceTimersByTime(1);
+    await queue.drain();
+    expect(started).toEqual(["first", "success", "second"]);
+    vi.advanceTimersByTime(15_000);
+    await queue.drain();
+    expect(started).toEqual(["first", "success", "second", "third"]);
+    expect(queue.getSnapshot().paused).toBe(false);
+    await queue.dispose();
+  });
+
+  it("does not pause unrelated work when the last limited task has no same-stage successor", async () => {
+    const onRateLimitPause = vi.fn();
+    const queue = new TaskQueue({
+      pluginDir: tmpDir, settingsStore: makeSettingsStore({ concurrency: 3 }), logger: makeLogger(), onRateLimitPause,
+    });
+    await queue.pause();
+    queue.setExecutor(async (task) => task.stageId === "verify" ? err("E202_RATE_LIMITED", "限流") : ok(undefined));
+    for (const nodeId of ["one", "two", "three"]) {
+      await queue.enqueue({ nodeId, stageId: "verify" });
+    }
+    await queue.enqueue({ nodeId: "unrelated", stageId: "tag" });
+    await queue.resume();
+    await queue.drain();
+    expect(onRateLimitPause).not.toHaveBeenCalled();
+    expect(queue.getSnapshot().tasks.at(-1)?.state).toBe("completed");
     await queue.dispose();
   });
 });

@@ -160,6 +160,7 @@ export function resolveTaskConfig(settings: PluginSettings, taskType: TaskType):
 
 export type JsonRequester = (params: RequestUrlParam) => Promise<{
   status: number;
+  headers?: Record<string, string>;
   text: string;
   json: unknown;
 }>;
@@ -199,6 +200,7 @@ function withoutResponseBody(details: unknown): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (rec.status !== undefined) out.status = rec.status;
   if (rec.kind !== undefined) out.kind = rec.kind;
+  if (rec.retryAfterMs !== undefined) out.retryAfterMs = rec.retryAfterMs;
   return out;
 }
 
@@ -490,8 +492,16 @@ export class LlmClient implements ILlmClient {
         code: result.error.code,
         waitMs,
       });
-      const okWait = await this.sleep(waitMs, options.signal);
-      if (!okWait) return err("E207_PROVIDER_ABORTED", "请求已取消", options.signal?.reason);
+      if (this.disposed) return err("E310_INVALID_STATE", "LLM 客户端已释放");
+      const { controller, detach } = this.createTrackedController(options.signal);
+      try {
+        const okWait = await this.sleep(waitMs, controller.signal);
+        if (this.disposed) return err("E310_INVALID_STATE", "LLM 客户端已释放");
+        if (!okWait) return err("E207_PROVIDER_ABORTED", "请求已取消", options.signal?.reason);
+      } finally {
+        detach();
+      }
+      if (this.now() >= options.deadline) return withProviderAttempts(result.error, attempt);
       attempt += 1;
     }
   }
@@ -531,7 +541,7 @@ export class LlmClient implements ILlmClient {
       ]);
 
       if (response.status < 200 || response.status >= 300) {
-        return mapHttpError(response.status, typeof response.text === "string" ? response.text : "", apiKey);
+        return mapHttpError(response.status, typeof response.text === "string" ? response.text : "", apiKey, response.headers, this.now());
       }
       let payload: unknown;
       try {
@@ -593,7 +603,7 @@ export class LlmClient implements ILlmClient {
       this.logger.debug("LlmClient", "流式响应证据（不含正文）", safeStreamResponseEvidence(response, transport));
 
       if (response.status < 200 || response.status >= 300) {
-        const mapped = mapHttpError(response.status, response.body, apiKey);
+        const mapped = mapHttpError(response.status, response.body, apiKey, response.headers, this.now());
         return transport === "renderer-fetch"
           ? err(mapped.error.code, mapped.error.message, withoutResponseBody(mapped.error.details))
           : mapped;

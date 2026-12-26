@@ -729,6 +729,93 @@ describe("WorkbenchView", () => {
     await view.onClose();
   });
 
+  describe.each([
+    { action: "generateRevise", panel: ".cr-revise-panel", title: "审阅局部修订建议" },
+    { action: "generateVerifyFix", panel: ".cr-verify-issues", title: "审阅核查修复建议" },
+  ] as const)("$action", ({ action, panel, title }) => {
+    const fileA = makeFile("C-知识库/3-理论/笔记A.md");
+    const fileB = makeFile("C-知识库/3-理论/笔记B.md");
+
+    async function startRequest() {
+      const { port } = createMockWorkbenchPort();
+      vi.mocked(port.getVerifyIssues).mockResolvedValue([
+        { index: 1, line: 10, title: "术语", checked: false, rawBlock: "术语" },
+      ]);
+      let finish!: (result: Awaited<ReturnType<typeof port.generateRevise>>) => void;
+      vi.mocked(port[action]).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+      const view = new WorkbenchView(new WorkspaceLeaf(), port);
+      await view.onOpen();
+      const openPanel = () => {
+        if (action === "generateRevise") {
+          Array.from(view.contentEl.querySelectorAll("button")).find((b) => b.textContent === "局部修订")!.click();
+          const area = view.contentEl.querySelector<HTMLTextAreaElement>("textarea.cr-revise-input")!;
+          if (!area.disabled) {
+            area.value = "修正术语";
+            area.dispatchEvent(new Event("input"));
+          }
+        }
+      };
+      const submit = () => view.contentEl.querySelector<HTMLButtonElement>(`${panel} button.mod-cta`)!;
+      await view.setActiveFile(fileA);
+      openPanel();
+      submit().click();
+      expect(submit().disabled).toBe(true);
+      return { port, view, finish, submit, openPanel };
+    }
+
+    it("keeps the other file usable and routes its own failure inline", async () => {
+      const { port, view, finish, submit, openPanel } = await startRequest();
+      await view.setActiveFile(fileB);
+      openPanel();
+      expect(submit().disabled).toBe(false);
+      expect(submit().textContent).toBe("生成修改建议");
+      vi.mocked(port[action]).mockResolvedValueOnce(err("E204_PROVIDER_ERROR", "乙失败"));
+      submit().click();
+      await vi.waitFor(() => expect(view.contentEl.textContent).toContain("乙失败"));
+      expect(submit().disabled).toBe(false);
+      finish(err("E204_PROVIDER_ERROR", "甲失败"));
+      await vi.waitFor(() => expect(noticeMessages.map((n) => n.message)).toContain("「笔记A」生成修改建议失败：甲失败"));
+      expect(view.contentEl.textContent).toContain("乙失败");
+      expect(view.contentEl.textContent).not.toContain("甲失败");
+      await view.setActiveFile(fileA);
+      openPanel();
+      expect(submit().disabled).toBe(false);
+      await view.onClose();
+    });
+
+    it("applies late results to the named file and leaves the current panel intact", async () => {
+      const { port, view, finish, submit, openPanel } = await startRequest();
+      await view.setActiveFile(fileB);
+      openPanel();
+      const button = submit();
+      const item = {
+        patch: { issueIndex: 1, original: "原文", replacement: "改文", reason: "修订" },
+        selected: true, applicable: true,
+      };
+      finish(ok({ expectedRaw: "原文", items: [item] }));
+      await vi.waitFor(() => expect(document.body.textContent).toContain(`${title} · 笔记A`));
+      document.body.querySelector<HTMLButtonElement>(".cr-patch-modal .mod-cta")!.click();
+      await vi.waitFor(() => expect(document.querySelector(".cr-patch-modal")).toBeNull());
+      expect(port.applyPatches).toHaveBeenCalledWith(fileA, "原文", [item], action === "generateVerifyFix" ? [1] : undefined);
+      expect(submit()).toBe(button);
+      expect(view.contentEl.querySelector(".cr-note-head__title")?.textContent).toBe("笔记B");
+      await view.onClose();
+    });
+
+    it("restores pending state on return and unlocks after an inline failure", async () => {
+      const { view, finish, submit, openPanel } = await startRequest();
+      await view.setActiveFile(fileB);
+      await view.setActiveFile(fileA);
+      openPanel();
+      expect(submit().disabled).toBe(true);
+      finish(err("E204_PROVIDER_ERROR", "生成失败"));
+      await vi.waitFor(() => expect(view.contentEl.textContent).toContain("生成失败"));
+      expect(submit().disabled).toBe(false);
+      expect(noticeMessages).toHaveLength(0);
+      await view.onClose();
+    });
+  });
+
   it("requires confirmation when retrying uncertain tasks and shows verify issues", async () => {
     const mock = createMockWorkbenchPort();
     const file = makeFile("C-知识库/3-理论/核查笔记.md");

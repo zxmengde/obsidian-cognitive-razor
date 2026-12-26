@@ -29,7 +29,7 @@ import {
   validateWriteStageOutput,
 } from "./content";
 import { LlmClient, buildProviderApiUrl } from "./llm";
-import { FIELD_HEADINGS, getWriteStages } from "./shared/stages";
+import { FIELD_HEADINGS, STAGE_LABELS, getWriteStages } from "./shared/stages";
 import type {
   CRFrontmatter,
   CRType,
@@ -232,6 +232,10 @@ export class PluginRuntime {
       pluginDir: this.pluginAbsDir,
       settingsStore,
       logger: this.logger,
+      onRateLimitPause: (stageId) => {
+        const label = STAGE_LABELS[stageId] ?? stageId;
+        new Notice(`「${label}」连续触发限流，已暂停队列以保护剩余排队任务；稍后可点击「恢复队列」继续。`);
+      },
     });
 
     const promptBuilder = this.createPromptBuilderPort();

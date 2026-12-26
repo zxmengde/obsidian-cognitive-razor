@@ -575,6 +575,35 @@ describe("errors & retry classification", () => {
     }
   });
 
+  it("parses Retry-After delta-seconds and HTTP-date, clamps valid values, and ignores invalid headers", () => {
+    const now = Date.parse("2026-12-26T12:00:00.000Z");
+    const limited = (value: string) => mapHttpError(429, "", undefined, { "Retry-After": value }, now).error;
+    expect(limited("0").details).toMatchObject({ retryAfterMs: 1_000 });
+    expect(limited("999999").details).toMatchObject({ retryAfterMs: 120_000 });
+    expect(limited("Sat, 26 Dec 2026 11:59:00 GMT").details).toMatchObject({ retryAfterMs: 1_000 });
+    for (const value of ["", "not-a-date", "-1", "1.5", "1e2", "10 seconds"]) {
+      expect(limited(value).details).not.toHaveProperty("retryAfterMs");
+    }
+
+    expect(calculateRetryDelayMs(limited(" 30 "), 1)).toBe(30_000);
+    expect(calculateRetryDelayMs(limited("30"), 2)).toBe(30_000);
+    expect(calculateRetryDelayMs(limited("2"), 2)).toBe(10_000);
+
+    const r503 = mapHttpError(
+      503,
+      JSON.stringify({ error: { status: "UNAVAILABLE", message: "overloaded" } }),
+      undefined,
+      { "retry-after": "Sat, 26 Dec 2026 12:00:45 GMT" },
+      now,
+    );
+    expect((r503.error.details as { retryAfterMs?: number }).retryAfterMs).toBe(45_000);
+    expect(calculateRetryDelayMs(r503.error, 1)).toBe(45_000);
+
+    const gateway = mapHttpError(503, "gateway", undefined, { "Retry-After": "30" });
+    expect(gateway.error.code).toBe("E206_PROVIDER_REQUEST_UNCERTAIN");
+    expect(gateway.error.details).not.toHaveProperty("retryAfterMs");
+  });
+
   it("sanitizes API keys and URL query strings out of error details", () => {
     const cleaned = sanitizeProviderErrorDetail(
       "failed key=my-secret-999 https://host.test/v1/chat?key=query-secret Bearer token-abc",
@@ -755,6 +784,93 @@ describe("streaming codec, bare error JSON & live deltas", () => {
 });
 
 describe("LlmClient retries, embedding queue, probe & abort", () => {
+  const chatRequest: ChatRequest = { providerId: "primary", model: "gpt-test", messages: [{ role: "user", content: "hi" }] };
+
+  it("honors Retry-After over Node HTTP and stops when another wait would exhaust the deadline", async () => {
+    let calls = 0;
+    const server = http.createServer((_req, res) => {
+      calls++;
+      res.writeHead(429, { "Retry-After": "20" });
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const waits: number[] = [];
+    let now = 0;
+    const client = new LlmClient({
+      getSettings: () => makeSettings({
+        providers: { primary: makeProvider({ baseUrl: `http://127.0.0.1:${port}` }) },
+        providerMaxAttempts: 3,
+        providerTimeoutMs: 40_000,
+      }),
+      now: () => now,
+      sleep: async (ms) => {
+        waits.push(ms);
+        now += ms;
+        return true;
+      },
+    });
+    try {
+      const result = await client.chat(chatRequest);
+      expect(waits).toEqual([20_000]);
+      expect(calls).toBe(2);
+      expect(result).toMatchObject({ error: { code: "E202_RATE_LIMITED", details: { providerAttempts: 2, retryAfterMs: 20_000 } } });
+    } finally {
+      client.dispose();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("uses the request clock for JSON Retry-After and skips dispatch after a late wake-up", async () => {
+    let now = Date.parse("2026-12-26T12:00:00Z");
+    const sleep = vi.fn(async () => {
+      now += 60_000;
+      return true;
+    });
+    const requestJson = vi.fn(async () => ({
+      status: 503, headers: { "rETRY-aFTER": "Sat, 26 Dec 2026 12:00:25 GMT" },
+      text: '{"error":{"message":"overloaded"}}', json: {},
+    }));
+    const client = new LlmClient({
+      getSettings: () => makeSettings({ enableStreamingKeepalive: false, providerMaxAttempts: 3, providerTimeoutMs: 60_000 }),
+      requestJson, sleep, now: () => now,
+    });
+    const result = await client.chat(chatRequest);
+    expect(sleep).toHaveBeenCalledWith(25_000, expect.anything());
+    expect(requestJson).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ error: { code: "E204_PROVIDER_ERROR", details: { providerAttempts: 1 } } });
+  });
+
+  it("releases a pending retry timer when the client is disposed", async () => {
+    vi.useFakeTimers();
+    const client = new LlmClient({
+      getSettings: () => makeSettings({ providerMaxAttempts: 3, providerTimeoutMs: 180_000 }),
+      streamRequester: async () => ({ status: 429, headers: { "retry-after": "100" }, body: "" }),
+    });
+    try {
+      const pending = client.chat(chatRequest);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(1);
+      client.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(await pending).toMatchObject({ error: { code: "E310_INVALID_STATE" } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps rate-limit metadata on a renderer response with no body", async () => {
+    const client = new LlmClient({
+      getSettings: () => makeSettings({ streamingTransport: "renderer-fetch" }),
+      rendererRequester: createRendererStreamRequester(async () =>
+        new Response(null, { status: 429, headers: { "retry-after": "30" } })),
+    });
+    const result = await client.chat(chatRequest);
+    expect(result).toMatchObject({
+      error: { code: "E202_RATE_LIMITED", details: { providerAttempts: 1, retryAfterMs: 30_000 } },
+    });
+  });
+
   it("retries bare-error SSE stream on node-http, discards partial text, and sanitizes apiKey", async () => {
     const sleeps: number[] = [];
     let calls = 0;

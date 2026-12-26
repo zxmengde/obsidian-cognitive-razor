@@ -125,7 +125,7 @@ export function summarizeProviderErrorDetails(details: unknown): Record<string, 
   for (const key of [
     "status", "kind", "upstreamKind", "phase", "timeoutMs", "providerType",
     "providerCode", "providerParam", "providerMessage", "eventType",
-    "incompleteReason", "networkCode", "providerAttempts",
+    "incompleteReason", "networkCode", "providerAttempts", "retryAfterMs",
   ]) {
     const value = source[key];
     if (typeof value === "string" || typeof value === "number") summary[key] = value;
@@ -163,8 +163,31 @@ const INVALID_KEY_PATTERN =
 const OVERLOAD_PATTERN =
   /high demand|overloaded|(?:at|over|out of|no|insufficient)[_ -]capacity/i;
 
+function parseRetryAfterMs(headers: Record<string, string> | undefined, now: number): number | undefined {
+  if (!headers) return undefined;
+  const value = Object.entries(headers).find(([name]) => name.toLowerCase() === "retry-after")?.[1]?.trim();
+  if (!value) return undefined;
+
+  let delay: number;
+  if (/^\d+$/.test(value)) {
+    delay = Number(value) * 1000;
+  } else {
+    // Date.parse 会把负数和小数也解释成日期，只接受 HTTP 日期格式。
+    const timestamp = Date.parse(value);
+    if (!Number.isFinite(timestamp) || new Date(timestamp).toUTCString() !== value) return undefined;
+    delay = timestamp - now;
+  }
+  return Math.min(120_000, Math.max(1_000, delay));
+}
+
 /** 将 HTTP 非 2xx 响应映射为统一错误结果，严格区分 403 配额/权限 与 密钥错误、过载 503 与 普通 503。 */
-export function mapHttpError(status: number, responseText: string, apiKey?: string): Err {
+export function mapHttpError(
+  status: number,
+  responseText: string,
+  apiKey?: string,
+  headers?: Record<string, string>,
+  now = Date.now(),
+): Err {
   let rawDetail = responseText;
   let providerType: string | undefined;
   let providerCode: string | undefined;
@@ -199,12 +222,18 @@ export function mapHttpError(status: number, responseText: string, apiKey?: stri
     );
   }
 
-  if (status === 429) {
-    return err("E202_RATE_LIMITED", "请求频率超限，请稍后重试", {
+  // 普通 503 可能已经计费，只有明确的容量过载允许退避重试。
+  if (status === 429 || (status === 503 && OVERLOAD_PATTERN.test(structuredError))) {
+    const retryAfterMs = parseRetryAfterMs(headers, now);
+    const details = {
       status,
       kind: UPSTREAM_OVERLOADED_KIND,
       rawResponse: rawDetail,
-    });
+      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+    };
+    return status === 429
+      ? err("E202_RATE_LIMITED", "请求频率超限，请稍后重试", details)
+      : err("E204_PROVIDER_ERROR", "上游当前过载 (503)，请求未被接收，请稍后重试", details);
   }
 
   if (status === 529) {
@@ -222,15 +251,6 @@ export function mapHttpError(status: number, responseText: string, apiKey?: stri
       "服务请求超时，结果未知；为避免重复计费未自动重试",
       { status, kind: UNCERTAIN_KIND, upstreamKind: "upstream-http", rawResponse: rawDetail },
     );
-  }
-
-  // 仅上游结构化错误明确表明容量过载时，才视为请求未被接收并允许退避重试。
-  if (status === 503 && OVERLOAD_PATTERN.test(structuredError)) {
-    return err("E204_PROVIDER_ERROR", "上游当前过载 (503)，请求未被接收，请稍后重试", {
-      status,
-      kind: UPSTREAM_OVERLOADED_KIND,
-      rawResponse: rawDetail,
-    });
   }
 
   if (status === 502 || status === 503 || status === 504 || status === 524) {
@@ -354,7 +374,8 @@ export function calculateRetryDelayMs(
   const details = asRecord(error.details);
   const isOverloaded = error.code === "E202_RATE_LIMITED" || details?.kind === UPSTREAM_OVERLOADED_KIND;
   const base = isOverloaded ? Math.max(baseDelayMs, OVERLOAD_BASE_DELAY_MS) : baseDelayMs;
-  return base * Math.pow(2, Math.max(0, attempt - 1));
+  const backoff = base * Math.pow(2, Math.max(0, attempt - 1));
+  return typeof details?.retryAfterMs === "number" ? Math.max(backoff, details.retryAfterMs) : backoff;
 }
 
 export function withProviderAttempts(error: Err["error"], providerAttempts: number): Err {

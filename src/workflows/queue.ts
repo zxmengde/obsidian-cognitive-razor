@@ -138,6 +138,17 @@ export interface TaskQueueOptions {
   historyLimit?: number;
   onTaskCancelled?: (task: TaskRecord) => Promise<void> | void;
   onTaskFailed?: (task: TaskRecord, error: TaskError) => Promise<void> | void;
+  onRateLimitPause?: (stageId: TaskStageId, consecutiveCount: number) => Promise<void> | void;
+}
+
+const RATE_LIMIT_BASE_COOLDOWN_MS = 15_000;
+const RATE_LIMIT_MAX_COOLDOWN_MS = 60_000;
+const RATE_LIMIT_PAUSE_THRESHOLD = 3;
+
+function extractRetryAfterMs(error: { details?: unknown }): number {
+  const details = error.details as { retryAfterMs?: unknown } | undefined;
+  const raw = details?.retryAfterMs;
+  return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : 0;
 }
 
 /** 原子写入 UTF-8 文件：先写同目录临时文件，再 rename 覆盖目标。 */
@@ -369,6 +380,10 @@ export class TaskQueue {
   private readonly listeners = new Set<(snapshot: QueueSnapshot) => void>();
   private readonly onTaskCancelled?: TaskQueueOptions["onTaskCancelled"];
   private readonly onTaskFailed?: TaskQueueOptions["onTaskFailed"];
+  private readonly onRateLimitPause?: TaskQueueOptions["onRateLimitPause"];
+  private readonly stageRateLimitCounts = new Map<TaskStageId, number>();
+  private readonly stageCooldownUntil = new Map<TaskStageId, number>();
+  private readonly stageCooldownTimers = new Map<TaskStageId, ReturnType<typeof setTimeout>>();
 
   private paused = false;
   private nextQueueOrder = 1;
@@ -389,6 +404,7 @@ export class TaskQueue {
     this.historyLimit = options.historyLimit ?? TASK_HISTORY_LIMIT;
     this.onTaskCancelled = options.onTaskCancelled;
     this.onTaskFailed = options.onTaskFailed;
+    this.onRateLimitPause = options.onRateLimitPause;
     this.concurrency = normalizeConcurrency(this.settingsStore.getSettings().concurrency);
     this.unsubscribeSettings = this.settingsStore.subscribe((settings) => {
       const next = normalizeConcurrency(settings.concurrency);
@@ -612,6 +628,7 @@ export class TaskQueue {
     if (this.disposed) return err("E310_INVALID_STATE", "任务队列已停止");
     if (this.paused) return ok(undefined);
     this.paused = true;
+    this.clearStageCooldownTimers();
     const saved = await this.persist();
     if (!saved.ok) {
       this.paused = false;
@@ -625,6 +642,7 @@ export class TaskQueue {
     if (this.disposed) return err("E310_INVALID_STATE", "任务队列已停止");
     if (!this.paused) return ok(undefined);
     this.paused = false;
+    this.clearAllRateLimitState();
     const saved = await this.persist();
     if (!saved.ok) {
       this.paused = true;
@@ -808,6 +826,7 @@ export class TaskQueue {
       clearTimeout(this.progressTimer);
       this.progressTimer = undefined;
     }
+    this.clearAllRateLimitState();
     for (const controller of this.controllers.values()) {
       controller.abort();
     }
@@ -827,14 +846,22 @@ export class TaskQueue {
 
     if (pending.length === 0) return;
 
+    const now = Date.now();
     const busyResources = new Set<string>();
+    const runningStages = new Set<TaskStageId>();
     for (const id of this.runningPrimaryIds) {
       const running = this.tasks.get(id);
-      if (running) busyResources.add(normalizeResourceKey(running));
+      if (running) {
+        busyResources.add(normalizeResourceKey(running));
+        runningStages.add(running.stageId);
+      }
     }
     for (const id of this.runningSideIds) {
       const running = this.tasks.get(id);
-      if (running) busyResources.add(normalizeResourceKey(running));
+      if (running) {
+        busyResources.add(normalizeResourceKey(running));
+        runningStages.add(running.stageId);
+      }
     }
 
     if (this.concurrency > 1) {
@@ -844,10 +871,14 @@ export class TaskQueue {
       if (available <= 0) return;
       for (const task of pending) {
         if (available <= 0) break;
+        if (this.deferIfCoolingDown(task.stageId, now)) continue;
+        // 刚触发过限流的阶段在冷却结束后先单并发探活，避免瞬间并发撞墙；成功后恢复满并发。
+        if ((this.stageRateLimitCounts.get(task.stageId) ?? 0) > 0 && runningStages.has(task.stageId)) continue;
         const resource = normalizeResourceKey(task);
         if (busyResources.has(resource)) continue;
         if (!this.resolveExecutor(task.stageId)) continue;
         busyResources.add(resource);
+        runningStages.add(task.stageId);
         available -= 1;
         this.launchTask(task, isSideTask(task.stageId) ? "side" : "primary");
       }
@@ -857,6 +888,7 @@ export class TaskQueue {
     // 全局并发 = 1：主写作通道串行 1 个任务；同时允许独立的后置侧任务
     // （tag/cards/verify/merge）在与主任务不冲突同一文件时并行执行。
     for (const task of pending) {
+      if (this.deferIfCoolingDown(task.stageId, now)) continue;
       const resource = normalizeResourceKey(task);
       const side = isSideTask(task.stageId);
       if (!this.resolveExecutor(task.stageId)) continue;
@@ -869,6 +901,49 @@ export class TaskQueue {
         this.launchTask(task, "side");
       }
     }
+  }
+
+  private deferIfCoolingDown(stageId: TaskStageId, now: number): boolean {
+    const until = this.stageCooldownUntil.get(stageId);
+    if (until === undefined) return false;
+    const remaining = until - now;
+    if (remaining <= 0) {
+      this.clearStageCooldown(stageId);
+      return false;
+    }
+    if (!this.stageCooldownTimers.has(stageId)) {
+      const timer = setTimeout(() => {
+        this.stageCooldownTimers.delete(stageId);
+        this.stageCooldownUntil.delete(stageId);
+        if (!this.disposed && !this.paused) {
+          this.schedule();
+        }
+      }, remaining);
+      this.stageCooldownTimers.set(stageId, timer);
+    }
+    return true;
+  }
+
+  private clearStageCooldown(stageId: TaskStageId): void {
+    const timer = this.stageCooldownTimers.get(stageId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.stageCooldownTimers.delete(stageId);
+    }
+    this.stageCooldownUntil.delete(stageId);
+  }
+
+  private clearStageCooldownTimers(): void {
+    for (const timer of this.stageCooldownTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.stageCooldownTimers.clear();
+  }
+
+  private clearAllRateLimitState(): void {
+    this.clearStageCooldownTimers();
+    this.stageCooldownUntil.clear();
+    this.stageRateLimitCounts.clear();
   }
 
   private resolveExecutor(stageId: TaskStageId): TaskExecutorFn | undefined {
@@ -973,6 +1048,8 @@ export class TaskQueue {
     }
 
     if (result.ok) {
+      this.stageRateLimitCounts.delete(task.stageId);
+      this.clearStageCooldown(task.stageId);
       task.state = "completed";
       task.error = undefined;
       this.clearTransientFields(task);
@@ -992,6 +1069,30 @@ export class TaskQueue {
     task.state = failureKind === "uncertain" ? "interrupted" : "failed";
     task.error = taskError;
     task.progressText = undefined;
+
+    let rateLimitPausedCount = 0;
+    if (result.error.code === "E202_RATE_LIMITED") {
+      const consecutive = (this.stageRateLimitCounts.get(task.stageId) ?? 0) + 1;
+      this.stageRateLimitCounts.set(task.stageId, consecutive);
+      const hasPendingSameStage = [...this.tasks.values()].some(
+        (item) => item.state === "pending" && item.stageId === task.stageId,
+      );
+      if (consecutive >= RATE_LIMIT_PAUSE_THRESHOLD && hasPendingSameStage && !this.paused) {
+        this.paused = true;
+        this.clearStageCooldownTimers();
+        this.stageCooldownUntil.clear();
+        rateLimitPausedCount = consecutive;
+      } else if (!this.paused) {
+        const retryAfterMs = extractRetryAfterMs(result.error);
+        const cooldownMs = Math.min(
+          RATE_LIMIT_MAX_COOLDOWN_MS,
+          Math.max(retryAfterMs, RATE_LIMIT_BASE_COOLDOWN_MS * consecutive),
+        );
+        this.clearStageCooldown(task.stageId);
+        this.stageCooldownUntil.set(task.stageId, now + cooldownMs);
+      }
+    }
+
     // 保留 payload 供手动重试使用。
     await this.persist();
     try {
@@ -1000,6 +1101,14 @@ export class TaskQueue {
       this.logger.warn("TaskQueue", "失败回调异常", { taskId: task.id, cause: String(cause) });
     }
     this.notifyImmediate();
+    if (rateLimitPausedCount > 0) {
+      try {
+        await this.onRateLimitPause?.(task.stageId, rateLimitPausedCount);
+      } catch (cause) {
+        this.logger.warn("TaskQueue", "限流暂停回调异常", { stageId: task.stageId, cause: String(cause) });
+      }
+      return;
+    }
     this.schedule();
   }
 
