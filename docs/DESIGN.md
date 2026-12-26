@@ -2,111 +2,78 @@
 
 ## 组件与启动
 
-`main.ts` 注册设置、命令与工作台视图。`PluginRuntime` 在首次打开工作台或执行操作时初始化业务服务；初始化和卸载以同一运行时实例协调，初始化失败会释放已创建的资源。
+[main.ts](../main.ts) 在 `onload()` 中加载设置，注册设置页、工作台、状态栏、五条命令和文件菜单，随后异步调用 `ensureRuntime()`。并发调用共享同一个初始化 Promise。界面通过 `SettingsPort` 和 `WorkbenchPort` 访问当前运行时，重置后由主入口重新连接订阅。
 
-| 边界 | 组件 | 责任 |
-| --- | --- | --- |
-| 设置 | SettingsStore、settings-codec、SettingsApplication | 默认值、校验、串行保存、界面操作 |
-| 模型 | TaskRunner、ProviderManager、ProviderRequestExecutor | 模型快照、协议选择、一次请求及尝试记录 |
-| 传输 | ProviderTransport、provider-stream-codec、provider-errors | Node HTTP / renderer fetch、流解析、错误分类 |
-| 提示词 | PromptManager、prompt-hygiene、vault-context-builder、schema-registry | 规则拼装、数据转义与输出清理、库内上下文、结构化输出契约 |
-| 工作流 | Create / Verify / ExpandOrchestrator、WorkflowCoordinator | 确认、入队、阶段结果提交和恢复 |
-| 调度 | TaskQueue、QueueStateStore | 顺序、并发、暂停、取消和调度元数据 |
-| 笔记 | NoteRepository、CruidCache、ContentRenderer | frontmatter、正文、语义链接与节点身份 |
-| 索引与重复 | VectorIndex、SemanticIndexRebuilder、DuplicateManager、DuplicateMergeService | 嵌入、候选、合并预览与提交 |
-| 局部修改 | VerifyFixService、verify-fix-patch | 补丁生成、定位、快照校验与写回 |
-| 卡片 | CardGenerationService、CardsTaskExecutor | 正文快照、完整结果追加与终态保存 |
-| 界面 | WorkbenchApplication、Svelte 组件 | 发出操作、投影状态与用户确认 |
+[PluginRuntime](../src/runtime.ts) 装配各模块，依次启动笔记索引、预载提示词、加载向量和重复对、读取合并检查点与草稿，最后初始化队列。提示词或向量加载返回错误时记录警告。启动抛出异常时，主入口释放该实例。
 
-## 创建与阶段提交
+| 模块 | 主要职责 |
+| --- | --- |
+| [src/shared/](../src/shared/) | `types.ts` 定义数据类型和接口，`stages.ts` 定义写作阶段与章节标题，`utils.ts` 提供名称规范化、哈希和结果处理等工具。 |
+| [src/llm/](../src/llm/) | `LlmClient` 解析任务配置、发起聊天与嵌入请求。`protocols.ts` 处理各协议的请求与响应，`stream.ts` 解析流，`errors.ts` 归类错误并计算重试间隔。 |
+| [src/storage/](../src/storage/) | `SettingsStore` 校验并串行保存设置。`NotesStore` 读写笔记，`CruidIndex` 维护 CRUID 与文件路径映射。`VectorStore`、`DuplicateStore`、`Logger` 分别管理向量、重复对与日志。 |
+| [src/content/](../src/content/) | `PromptService` 加载和渲染模板，`schemas.ts` 生成 JSON Schema 并手写校验模型输出，`renderer.ts` 渲染 Markdown、处理公式与引文。核查问题与补丁分别由 `verify-issues.ts` 和 `patch.ts` 处理。 |
+| [src/workflows/](../src/workflows/) | `TaskQueue` 调度任务。`CreateExpandWorkflow`、`VerifyCardsWorkflow`、`DuplicateMergeEngine` 注册各自的执行器，负责写作与拓展、核查与制卡、合并草稿与提交。 |
+| [src/views/](../src/views/) | 工作台和状态栏订阅运行状态，设置页和弹窗通过端口提交操作。 |
 
-Define 请求不经过 TaskQueue。确认后按类型目录和标准名称生成路径，创建 seed 节点并固定目录方案、父链接和自动核查选项。Tag 更新 aliases 和 tags；最后一个写作阶段提交成功后状态变为 draft。
-
-`stage-catalog.ts` 是阶段顺序、字段、提示词路径与提交策略的统一来源：领域、议题、理论各有核心、叙事、结构三阶段；实体有核心、综合两阶段；机制有核心、过程、综合三阶段，共 14 个写作阶段。
-
-模型结果先校验业务字段，再保存待提交结果；已保存结果可在重载后本地提交。正文快照和提交标识防止恢复时覆盖外部编辑或重复应用阶段。结构链接使用确认时的目录方案，目标路径与名称规范化使用同一规则。
-
-核心阶段首次请求由 `vault-context-builder.ts` 附加 `<vault_context>`：最多两个父节点的「定义」与「边界」（议题为「边界条件」，理论为「局限性」），每个约 550 字符，两节共用篇幅；以及最多 60 个同类型节点名，来自 `CruidCache` 的内存映射。除父节点外不读文件。
-
-核查由 VerifyOrchestrator 捕获现有笔记并创建工作流；卡片由 CardGenerationService 独立入队。内容提交约束见[核查](REQUIREMENTS.md#核查)与[记忆卡片](REQUIREMENTS.md#记忆卡片)。
-
-`verification-issues.ts` 从标记块解析核查报告（展开与折叠两种呈现），按顶层列表项切分问题，并用引号内原文、再用被提及的标题在报告外定位正文行。`VerifyIssuesPanel` 只读当前文件，修改事件 300 ms 合并一次读取；勾选经 `Vault.process` 重新解析当前内容后写回，行号或标题不符即放弃。
-
-`VerifyFixService` 为核查问题（`verify-fix.md`）和用户指令（`revise.md`）生成替换或删除补丁，复用 `write` 模型并关闭联网与续传。`verify-fix-patch.ts` 只在 frontmatter 与核查报告之外的正文中定位：原文须逐字一致且唯一，区间不得重叠；与原文相同的替换不算修改。`PatchReviewModal` 供两种入口共用，由调用方传入生成函数。应用时在 `Vault.process` 回调内核对全文快照，倒序写回；整段删除只收拢接缝处的空行。核查补丁按行数变化换算报告行号后标记 `[x]`，修订不改报告。启用语义索引时，写回后刷新该篇向量。
-
-Define 使用独立的 `AbortController`，等待期间按秒显示已用时间。取消时先中止请求再复位状态，回调据此丢弃迟到结果，输入框清空；取消不写任何持久记录。工作台入口的设置跳转通过 `settings-intent.ts` 传递，设置页收到后滚动到服务组并聚焦第一个连接测试按钮（没有服务时聚焦添加按钮）。
+插件没有外部 npm 运行时依赖。笔记读写使用 Obsidian 的 `parseYaml`、`stringifyYaml`、`processFrontMatter` 与 `Vault.process`。普通 JSON 请求默认走宿主 `requestUrl`，流式请求按设置走 Node HTTP 或渲染进程的 `fetch`。
 
 ## 设置页与工作台
 
-设置页使用 Obsidian 1.13 起的原生声明式设置：`CRSettingTab.getSettingDefinitions()` 调用 `settings-definitions.ts` 的 `buildSettingDefinitions` 返回分组、列表与子页面，宿主负责布局、外观、子页面导航与设置搜索索引。控件读写经 `getControlValue` / `setControlValue` 接到 `SettingsApplication`，超时以秒显示、以毫秒存储，每页数量以字符串显示、以数字存储。顺序为服务（原生列表，增删与连接测试）→ 模型（默认服务、任务模型子页面）→ 笔记与卡片（保存位置子页面）→ 生成与检索 → 显示 → 高级（执行与诊断、维护与备份子页面）。
+`CRSettingsTab` 继承 `PluginSettingTab`，在 `display()` 中用原生 `Setting` 行渲染服务、任务模型、目录、索引与核查、执行选项和维护操作。`ProviderEditorModal` 编辑服务并测试连接，`TaskOverrideModal` 为任务参数提供继承、覆盖和显式省略三种选择。
 
-设置变化只影响控件可见与可用时原位刷新（`refreshDomState`）；服务、默认服务、任务模型或目录变化时整页重绘（`update`），重绘按焦点所在容器中「第几行第几个控件」恢复焦点（声明式子页面不在标签页容器内，宿主的测宽下拉框不计入）。每个任务页是声明式子页面（`task-definitions.ts`），首屏为生效配置、服务、模型与任务探针，参数与能力在下一级「能力与参数」子页面，行名与参数名进入设置搜索。选了「指定」但没有有效值的输入、校验提示和进行中的任务探针存在 `TaskPageState`，跨重绘与导航保留，关闭设置页时清空；不写入占位值。子页面分组带 `cr-scope` 类，插件颜色令牌在宿主页面容器中同样可用。保存位置仍是 Svelte 渲染的子页面（`SvelteSettingPage`），打开期间推迟整页重绘，避免丢掉预览草稿。维护操作的运行状态集中在 `MaintenanceController`，按钮与结果区订阅它；同一时间只运行一项维护，离开设置页取消仍可取消的重建。确认框使用宿主 `Modal`。添加与编辑服务使用宿主 `Modal` 与原生 `Setting` 行（`service-editor-modal.ts`），表单状态、校验与配置组装在纯函数模块 `service-form.ts`；字段按协议显示，只有协议、开关等改变显隐时重绘，文字输入不重绘；高级区添加时展开、编辑时收起；表单变化使已显示的连接测试结果作废；保存中拒绝关闭。
+`WorkbenchView` 继承 `ItemView`，分区渲染新建概念、当前笔记、任务队列和相似笔记。拓展和修订共用内联面板，修订草稿与生成中的修订/核查修复状态均按笔记路径隔离，切到其他笔记时后台失败改用通知提示，避免干扰当前视图。`QuickCreateModal` 使用 `SuggestModal`，确认、补丁审阅和合并使用原生 `Modal`。`StatusBarController` 显示队列、相似笔记及待恢复合并的计数。
 
-无障碍：宿主为声明式控件渲染的下拉框、滑块与开关没有可读名称，图标按钮没有按钮角色；`ControlLabeler`（`control-labels.ts`）在设置页打开期间监听内容区，把行名补成 `aria-label`，开关标为 `switch` 并同步 `aria-checked`，可聚焦图标标为 `button`，只补缺失项。它在宿主首次读取控件值时启动（不覆写 `display()`，宿主把它当旧式设置页的回退），关闭设置页时停止；服务编辑框打开期间同样运行。连接测试、任务探针等进行中的按钮用 `aria-disabled` 而非 `disabled`，按钮不失焦，重复点击由进行中判断忽略。用作文字的状态色与强调色用 `--cr-text-warning`、`--cr-text-error`、`--cr-text-accent`，向正文色混合后在深浅主题下都不低于 4.5:1；边框与背景仍用原状态色。
+## 创建与阶段提交
 
-工作台依次为新建概念、当前笔记、任务、相似笔记。当前笔记区显示节点名称、类型与状态，拓展、修订、核查、卡片和核查问题都在这一区；拓展与修订共用一处展开区，同时只开一个。当前文件不是知识节点时只显示一行说明。修订、核查与卡片按对应任务的模型配置判断可用性，与识别概念同一规则。
+`CreateExpandWorkflow` 直接请求概念识别。确认创建时检查标签与写作配置、同类型重名和目标路径，创建 `seed` 笔记，将概念、目录方案和自动核查选项放入一个写作任务。
 
-键盘：`InlinePanel` 在焦点位于面板或工作台空白处时响应 Escape，收起后焦点回到开关按钮；弹窗打开时 Escape 只关闭弹窗。局部修订输入框与局部修改弹窗用 Ctrl/Cmd + Enter 执行主操作，输入法组字期间不触发。
+[阶段目录](../src/shared/stages.ts) 为五种类型定义共 14 个写作阶段。执行器按类型顺序调用模型，首个核心阶段可附加 `<vault_context>`，其中含最多两个父节点的定义和边界摘录，以及最多 60 个同类型名称，优先选共同上级的节点。
 
-弹窗：工作台的确认、审阅与合并弹窗都由 `ModalShell` 挂到所在窗口的 `document.body`，不受侧栏宽度和滚动影响；独立窗口使用自己的文档。任务失败时，行内写原因，展开“详情”只补充上游状态、用时与下一步。
+每个阶段通过校验后，执行器取得文件锁，重读笔记并按二级标题替换本阶段章节。`NotesStore.replaceIfUnchanged` 在 `Vault.process` 中比较全文，接受预期快照或已经写入的目标内容。全部阶段完成后，种子转为 `draft`，执行器再将标签任务入队，并按配置刷新向量、发起自动核查。
 
-## 语义索引维护
+拓展从当前笔记的结构章节提取候选。`findSameNameNote` 按类型比较规范化的中英文名与别名，自动改写链接时还检查英文名是否冲突。已有笔记可修正链接，仅在缺少上级且不会成环时提议补入当前笔记。新节点复用创建流程。
 
-`SemanticIndexRebuilder` 以 `cachedRead` 读取 CRUID 缓存中的笔记并解析 frontmatter，只保留 draft 与 evergreen。嵌入文本和它的 SHA-256 哈希（`sourceHash`）只在需要比对或嵌入时计算：扫描缺失只核对索引登记与向量文件，补齐只为缺向量的笔记拼装文本。重建和单篇刷新先调用 `VectorIndex.findReusableEmbeddings`：登记与向量文件的类型、`sourceHash` 都等于本次文本哈希，且文件与当前模型和维度兼容，才沿用已存向量而不发嵌入请求。嵌入配置变化时索引已整体重置，所以同一索引内哈希相同即请求输入相同。登记不符的条目不读文件；文件读取失败的条目改为重新嵌入。`replaceAll` 对逐值未变的向量不重写文件并保留时间戳。补齐结果附带剩余缺失列表，设置页据此刷新而不再扫描；单篇成功只在本地移除该项。单篇嵌入与补齐遇到正在进行的索引操作时排队等待，不返回冲突；全库重建仍拒绝并发。笔记编辑不触发重新嵌入，向量保留到显式单篇刷新或重建。
+## 核查、修订与卡片
 
-`VectorIndex` 只在比对时把某一类型的向量读入内存，查询结果直接引用缓存中的只读向量；闲置 5 分钟后释放，下次比对重新读取。局部修改写回后会刷新该笔记的向量，刷新失败时提示补建，不影响已写入的正文。
+`VerifyCardsWorkflow` 为核查和制卡分别准备正文快照并入队。核查结果由 `NotesStore.writeVerifiedReport` 在最新正文中替换或追加报告标记块，更新状态为 `evergreen`。卡片任务按 `computeCardsTargetPath` 计算镜像路径，收到完整结果后一次写入或追加到 `-decks.md`。
 
-## 任务记录的内存占用
+核查修复与局部修订复用写作模型，关闭联网和续传。`locatePatches` 在 frontmatter 和核查报告以外的正文中检查原文唯一性及区间重叠。`PatchReviewModal` 提交勾选的修改，`applyPatchesAtomically` 在 `Vault.process` 内核对生成前的全文快照。启用语义索引时，成功应用补丁后在后台刷新该篇向量。
 
-任务完成或取消后，`TaskQueue` 只保留列表和跳转需要的字段，不再持有正文、对话与模型结果；失败和中断的任务保留输入，供重试使用。
+## 语义索引与重复候选
 
-## 同名判断与上级
+`CreateExpandWorkflow` 串行刷新 `draft` 和 `evergreen` 笔记。补齐时跳过已有 `sourceHash` 的条目。重建或单篇刷新时，嵌入配置、模型和维度兼容且索引文本的 SHA-256 一致即可复用向量。
 
-`conceptNameKey` 去掉大小写、空白、横线、括号、引号和分隔标点后比较名称，`CreateExpandWorkflow.findSameNameNote` 据此在同类型笔记中查找。中文名一致时，人工确认入口（新建、拓展）直接命中，自动改写入口（撰写结构章节）还要求英文名不冲突或命中对方别名；中文译名不同但规范英文名（长度不少于 4 个字符，避开短缩写误撞）精确一致或命中对方别名时，两类入口均判定为同一概念。
+`VectorStore` 将 L2 归一化的向量按元数据条目顺序连续存为 `Float32Array`。加载时核对二进制字节数是否等于条目数 × 维度 × 4，闲置五分钟后释放缓冲区。二进制文件或元数据缺失时，若存在旧索引 `data/vectors/index.json`，则尝试迁移 `data/vectors/<类型>/<UID>.json` 中的有效向量。迁移保留原文件，设置页提供「清理旧版向量」。
 
-`dropAncestorParents` 沿 `parents` 去掉属于其他上级祖先的上级，主要用于合并稿去冗余；层级成环时不删除。拓展遇到已有笔记时，仅在对方 `parents` 为空时提议补上当前笔记，不覆写或追加已有明确上级，同时兼容新旧结构章节标题（如 `子领域`/`下属领域`、`子议题`/`下属议题`）。
+开启重复检测后，新向量按同类型点积搜索相似笔记。调整阈值或重新开启检测时，运行时先刷新可见候选，再防抖 250 毫秒调用 `VectorStore.findAllPairs`，全程使用本地向量。`DuplicateStore.replaceAllPairs` 更新待处理对并保留已忽略记录。
+
+`getPendingPairs` 用 `createDuplicateHierarchySnapshot` 从 Obsidian 元数据缓存构建层级图。frontmatter 的 `parents` 指向上级，正文二级标题「子领域」「子议题」「子理论」下的链接指向下级，也识别对应的「下属」标题。读取列表时沿两类关系追溯祖先，隐藏直接或隔代上下级，按相似度降序返回其余达标的待处理对。笔记索引发出变化通知时重新检查可见列表。
 
 ## 合并提交与内容保护
 
-草稿请求包含类型、两篇笔记的元数据和移除插件核查块后的内容。`sectionOrder` 从 Schema 字段描述取得，理论的 `axioms` 使用与正文渲染一致的“前提”标题，避免另维护五套模板。原始全文和哈希仍保存在输入快照中，用于预览与提交保护；送模投影不携带内容哈希。合并影响预览与草稿共用 `captureMergeInput`，因此预览列出的保留项、回收站项和链接改写范围与随后提交的范围一致；预览不写任何文件，生成草稿按钮在预览到达前保持禁用。Merge 专用提示词要求固定章节、完整整合、去重，并由模型处理两篇的说法差异，只把无法判断的事实矛盾写入正文和 `conflicts`；响应校验仍只保证结构合法，语义质量须检查草稿，不能把标题或信息完整性当作代码已保证。
+`DuplicateMergeEngine` 预览影响范围，将草稿生成任务入队。草稿保存两篇源笔记的内容哈希、合并正文和元数据。`dropAncestorParents` 去除重复或已有更具体上级的父项，互为祖先的节点均保留。运行时在启动和草稿任务完成时读取草稿。`MergeModal` 用 `analyzeMergeReview` 提示可能遗漏的原文与事实。
 
-`MergeModal` 把草稿任务入队后关闭；`PluginRuntime` 订阅队列，合并任务完成时重新读取草稿并发出通知，重复列表据此显示“查看合并稿”。`merge-review.ts` 给审阅提供对照：模型会改写句子，逐行差异没有意义，因此按字符二元组覆盖率判断原文每行是否在合并稿中保留（阈值 0.6），并单独检查公式、网址、双链目标和两位以上数值是否原样出现。这一对照只提示，不参与提交校验。
+确认合并时，启用语义索引的运行时先检查嵌入配置。引擎重读两篇笔记，哈希变化时返回 `E321_MERGE_CONTENT_CHANGED`。校验通过后重新收集引用，保存确认快照、目标全文和链接修复计划，再分阶段写入主笔记、修复链接与 `parents`、核对冗余笔记并移入回收站，最后清理重复对、冗余向量和草稿。主笔记向量按设置在后台刷新。
 
-`DuplicateStore` 保存全部达到阈值的同类型重复对，读取待处理列表时按相似度降序返回，并由 `createDuplicateHierarchySnapshot` 结合 frontmatter `parents` 与正文同类型结构子章节（`## 子领域`/`## 子议题`/`## 子理论`）剔除直系与隔代上下级；元数据缓存解析或相似度阈值变更后自动刷新（阈值变更时基于本地 `vectors.bin` 防抖重算并保留已忽略状态）。
-
-`captureMergeInput` 只读取可能指向冗余笔记的文件：按元数据缓存中的链接、嵌入、属性链接与 `parents` 原文，用改写同一解析规则筛出目标为冗余笔记路径、文件名或别名的文件，没有缓存的文件照旧读取。改写仍以全文快照为准，提交时再核对全文。`confirmMerge` 用同一方法重新收集链接并以确认的名称作为新显示名，草稿中的计划只用于预览。重复列表从任务队列取每个重复对最近的合并任务，显示“生成中”或“待审阅”；打开已完成的任务时按 `workflowId` 直接读稿，队列已无记录时才扫描草稿目录。
-
-约束：Obsidian 提供逐文件的 `Vault.process` 原子读改写；合并日志记录阶段，不能把多文件操作变为一个事务。草稿已有两篇源笔记的内容哈希，确认日志已有主笔记全文快照和目标正文，沿用现有持久化格式。
-
-确认时重新读取两篇源笔记并比较草稿哈希，变化则返回 `E321_MERGE_CONTENT_CHANGED`，不启动写入。写入前还用 `SemanticIndexRebuilder.checkPrerequisites` 预检单篇向量刷新条件；嵌入服务不可用时直接返回错误，避免主笔记和链接已改写而冗余笔记停在恢复列表中。`NoteRepository.replaceIfUnchanged` 在 `Vault.process` 同步回调内比较当前全文与预期快照，匹配才替换；当前全文已等于目标结果时允许恢复确认。主笔记和引用笔记均经此入口写入，冲突后的记录由原有检查点机制保存。
-
-恢复从已保存阶段继续。准备阶段先检查保存的确认快照与草稿哈希是否一致，阻止旧版本记录携带过期草稿继续写入；主笔记尚未提交时仍比较确认快照，已完成的主笔记写入不重做。引用笔记在恢复前被编辑时，按其当前正文重算链接替换，原子回调再次核对该正文，保留新编辑。界面通过专用错误码提示重新检查草稿，保留编辑框内容。验证覆盖旧草稿、异步窗口、原子回调入口、检查点失败与重载恢复；真实宿主证据见[功能实测](FEATURE_VALIDATION.md)。
-
-## 配置与请求
-
-服务能力保存在 `capabilities`，模型参数保存在 `parameters`。参数语义见[服务与执行](REQUIREMENTS.md#服务与执行)。任务快照固定服务、协议、端点、模型、能力及有效参数。
-
-提示词身份、请求前缀和缓存控制见[提示词设计](PROMPTS.md)。
-
-结构化任务通过 JSON Schema 定义响应。写作按类型使用固定 Schema 外壳，依据阶段标识取回并校验当前字段；通行单一分类列表与带 classification_basis 的多标准列表都是有效业务形式。
+多文件操作按检查点恢复。引用笔记在确认后被编辑时，引擎按当前正文重算链接替换，再通过 `replaceIfUnchanged` 逐文件提交。工作台可继续或放弃待恢复操作。
 
 ## 持久化
 
-| 数据 | 路径 | 格式 |
-| --- | --- | --- |
-| 设置 | data.json | 设置对象 |
-| 队列 | data/queue-state.json | 1.0.0，调度元数据 |
-| 工作流 | data/workflows/*.json | 1.0.0，输入、已应用阶段、待提交结果与对话 |
-| 向量索引 | data/vectors/index.json | 1.0.0，嵌入配置身份与概念元数据 |
-| 重复对 | data/duplicate-pairs.json | 1.0.0，候选及忽略状态 |
-| 卡片记录 | data/cards/*.json | 格式 1，正文快照与提交状态 |
-| 合并记录 | data/merge-drafts/、data/duplicate-merge-operations.json | 合并预览与提交检查点 |
-| 重置快照 | data/backups/ | 设置、运行文件清单与副本 |
+以下路径相对于插件目录。格式版本独立于插件版本。
 
-文件写入通过 FileStorage 的原子操作完成。格式校验发生在外部响应、磁盘数据、用户输入与生命周期边界。无效队列进入隔离，保留原文件并停止写入；无效工作流单独报告。无法识别的阶段保留其记录，不派发，并阻止所属工作流自动补发。
+| 路径 | 内容 |
+| --- | --- |
+| `data.json` | Obsidian 插件设置，使用 `loadData` 和 `saveData` 读写 |
+| `data/queue-state.json` | 1.0.0，暂停状态、队列顺序与任务元数据 |
+| `data/vectors.bin`、`data/vectors-meta.json` | 二进制向量及 2.0.0 元数据，包括配置、模型、维度和条目 |
+| `data/duplicate-pairs.json` | 1.0.0，重复候选与忽略状态 |
+| `data/merge-drafts/<pairId>.json` | 合并草稿 |
+| `data/duplicate-merge-operations.json` | 1.0.0，合并检查点 |
+| `data/app.log`、`data/app.log.1` | 运行日志及轮转副本 |
+| `data/backups/` | [重置快照与人工恢复](RUNTIME_BACKUP_RECOVERY.md) |
 
-重载时先检查已保存的待提交阶段结果；请求恢复约束见[服务与执行](REQUIREMENTS.md#服务与执行)。重置恢复时序见[备份恢复](RUNTIME_BACKUP_RECOVERY.md#中断恢复)。
+队列文件只保存调度元数据。重载后，等待中的写作、核查和制卡任务可从当前笔记重建输入。原 `running` 任务转为 `interrupted`，重发前需确认，批量重试会跳过结果未知的请求。队列文件损坏或记录冲突时，队列保留原文件并停止写入。当上游返回 429 限流时，`LlmClient` 解析并尊重 `Retry-After` 响应头；`TaskQueue` 按阶段施加冷却（上限 60 秒）并在恢复期单并发探活，同一阶段连续 3 次限流失败且仍有同阶段排队任务时自动暂停队列并发出通知，防止后续任务连锁撞墙。
 
-## 验证边界
+## 构建与同步
 
-验证方法和证据边界分别见[开发约定](../AGENTS.md)、[离线检查](PROMPTS.md#离线检查)与[Obsidian 验收](OBSIDIAN_UI_TESTING.md)。
+[同步脚本](../scripts/sync-vault.mjs) 将构建产物和提示词同步到目标插件目录，逐文件比对 SHA-256。Windows 下脚本通过 Obsidian CLI 对已启用插件执行 `plugin:reload`。若 CLI 显示未启用，脚本用 `eval` 检查内存实例，兼容 `lazy-plugins` 已加载的插件，依次调用 `unloadPlugin` 和 `loadPlugin`。未加载时跳过重载。命令与参数见[开发环境](CLOUD_DEVELOPMENT.md#同步到本机笔记库)，宿主核验见[Obsidian 验收](OBSIDIAN_UI_TESTING.md)。
