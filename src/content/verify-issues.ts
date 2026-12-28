@@ -117,6 +117,7 @@ export function parseVerifyReport(content: string): ParsedVerifyReport | null {
   let fence: string | undefined;
   let verifiedAt: string | undefined;
   let clean = false;
+  let inSourceList = false;
 
   for (let i = markers.start + 1; i < markers.end; i++) {
     const { text } = unquote(lines[i], callout);
@@ -142,8 +143,11 @@ export function parseVerifyReport(content: string): ParsedVerifyReport | null {
     if (text.includes(CLEAN_MARK)) clean = true;
     if (/^#{1,6}[ \t]/.test(text) || /^\[!/.test(text)) {
       current = undefined;
+      // 已有报告末尾可能带来源清单，其条目不是待处理问题。
+      inSourceList = /^#{1,6}[ \t]+参考来源[ \t]*$/.test(text);
       continue;
     }
+    if (inSourceList) continue;
     const itemMatch = ITEM_RE.exec(text);
     if (itemMatch) {
       current = {

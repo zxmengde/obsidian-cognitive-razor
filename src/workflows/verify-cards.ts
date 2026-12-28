@@ -94,8 +94,8 @@ export function computeCardsTargetPath(
 }
 
 /**
- * 将带偏移信息的引用链接安全插入核查报告正文；
- * 无偏移信息的引用追加至文末参考来源列表。
+ * 将带偏移信息的引用链接插入核查报告正文。
+ * 无偏移信息的引用无法对应到具体主张，不写入报告，避免成串的跳转长链接破坏格式。
  */
 export function applyPositionedCitations(content: string, citations?: UrlCitation[]): string {
   if (!citations || citations.length === 0) return content;
@@ -112,7 +112,6 @@ export function applyPositionedCitations(content: string, citations?: UrlCitatio
     .sort((a, b) => b.endIndex - a.endIndex);
 
   let out = content;
-  const usedUrls = new Set<string>();
   const insertedEndIndices = new Set<number>();
 
   for (const cite of positioned) {
@@ -123,24 +122,6 @@ export function applyPositionedCitations(content: string, citations?: UrlCitatio
       insertedEndIndices.add(cite.endIndex);
       const label = cite.title?.trim() || "来源";
       out = `${out.slice(0, cite.endIndex)} [${label}](${url})${out.slice(cite.endIndex)}`;
-    }
-    usedUrls.add(url);
-  }
-
-  const unpositioned = citations.filter(
-    (c) => typeof c.url === "string" && c.url.trim().length > 0 && !usedUrls.has(c.url.trim()),
-  );
-  if (unpositioned.length > 0) {
-    const seen = new Set<string>();
-    const refs: string[] = [];
-    for (const cite of unpositioned) {
-      const url = cite.url.trim();
-      if (seen.has(url)) continue;
-      seen.add(url);
-      refs.push(`- [${cite.title?.trim() || url}](${url})`);
-    }
-    if (refs.length > 0) {
-      out = `${out.trimEnd()}\n\n### 参考来源\n${refs.join("\n")}`;
     }
   }
   return out;

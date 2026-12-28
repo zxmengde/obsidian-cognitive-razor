@@ -503,6 +503,24 @@ describe("Verify issues parser & atomic toggle", () => {
     expect(parsedCollapsed?.issues[0].checked).toBe(false);
   });
 
+  it("ignores source lists in existing reports", () => {
+    const report = [
+      "1. **措辞**：需要修改。",
+      "",
+      "### 参考来源",
+      "- [example.org](https://example.org/a)",
+      "- [example.com](https://example.com/b)",
+      "",
+      "### 其他问题",
+      "2. 补充条件。",
+    ];
+    const expanded = [VERIFY_START, "## 事实核查报告", "", ...report, VERIFY_END].join("\n");
+    const collapsed = [VERIFY_START, "> [!info]- 事实核查报告", ...report.map((line) => `> ${line}`), VERIFY_END].join("\n");
+    for (const content of [expanded, collapsed]) {
+      expect(parseVerifyReport(content)?.issues.map((issue) => issue.title)).toEqual(["措辞：需要修改。", "补充条件。"]);
+    }
+  });
+
   it("toggles checkbox atomically and refuses when report shifted concurrently", async () => {
     const filePath = "C-知识库/3-理论/测试.md";
     const initial = `# 测试\n\n${VERIFY_START}\n## 事实核查报告\n\n1. [ ] 问题一\n${VERIFY_END}`;

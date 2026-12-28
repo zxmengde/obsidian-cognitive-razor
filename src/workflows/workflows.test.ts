@@ -1249,8 +1249,8 @@ describe("VerifyCardsWorkflow", () => {
       { url: "https://example.com/b", title: "B" },
     ]);
     expect(cited).toContain("[A](https://example.com/a)");
-    expect(cited).toContain("### 参考来源");
-    expect(cited).toContain("[B](https://example.com/b)");
+    expect(cited).not.toContain("参考来源");
+    expect(cited).not.toContain("https://example.com/b");
     expect(computeCardsTargetPath("C-知识库/1-领域/A.md", "C-知识库", "D-习题库")).toEqual(
       ok("D-习题库/1-领域/A-decks.md"),
     );
