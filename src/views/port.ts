@@ -22,6 +22,7 @@ import type {
   ProviderProbeResult,
   QueueSnapshot,
   Result,
+  TaskStageId,
   TaskType,
   VectorMaintenanceReport,
   VerifyIssue,
@@ -169,6 +170,7 @@ export interface WorkbenchPort {
   subscribeQueue(listener: (snapshot: QueueSnapshot) => void): () => void;
   pauseQueue(): Promise<void> | void;
   resumeQueue(): Promise<void> | void;
+  resumeStage?(stageId: TaskStageId): Promise<void> | void;
   cancelTask(id: string): Promise<Result<void>>;
   retryTask(id: string, confirmUncertain?: boolean): Promise<Result<void>>;
   retryAllFailed(): Promise<Result<number>>;

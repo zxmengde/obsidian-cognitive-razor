@@ -803,7 +803,7 @@ describe("TaskQueue", () => {
     expect(started).toHaveLength(3);
   });
 
-  it("pauses once after three consecutive limited tasks, preserves pending work and resets on resume", async () => {
+  it("pauses only the limited stage after three consecutive failures, lets other stages run, and resets on resume", async () => {
     vi.useFakeTimers();
     const onRateLimitPause = vi.fn();
     const queue = new TaskQueue({
@@ -813,6 +813,7 @@ describe("TaskQueue", () => {
       onRateLimitPause,
     });
     queue.registerExecutor("verify", async () => err("E202_RATE_LIMITED", "限流"));
+    queue.registerExecutor("tag", async () => ok(undefined));
 
     await queue.pause();
     for (let n = 1; n <= 34; n++) {
@@ -823,6 +824,7 @@ describe("TaskQueue", () => {
     await queue.drain();
     expect(queue.getSnapshot().tasks.filter((task) => task.state === "failed")).toHaveLength(1);
     expect(queue.getSnapshot().paused).toBe(false);
+    expect(queue.getSnapshot().pausedStages).toEqual([]);
 
     vi.advanceTimersByTime(15_000);
     await queue.drain();
@@ -831,23 +833,143 @@ describe("TaskQueue", () => {
     vi.advanceTimersByTime(1);
     await queue.drain();
 
-    expect(queue.getSnapshot().paused).toBe(true);
+    expect(queue.getSnapshot().paused).toBe(false);
+    expect(queue.getSnapshot().pausedStages).toEqual(["verify"]);
     expect(onRateLimitPause).toHaveBeenCalledWith("verify", 3);
     expect(queue.getSnapshot().tasks.filter((task) => task.state === "failed")).toHaveLength(3);
-    expect(queue.getSnapshot().tasks.filter((task) => task.state === "pending")).toHaveLength(31);
-    expect(JSON.parse(await readFile(path.join(tmpDir, QUEUE_STATE_RELATIVE_PATH), "utf8"))).toMatchObject({ paused: true });
+    expect(queue.getSnapshot().tasks.filter((task) => task.stageId === "verify" && task.state === "pending")).toHaveLength(31);
+    expect(JSON.parse(await readFile(path.join(tmpDir, QUEUE_STATE_RELATIVE_PATH), "utf8"))).toMatchObject({
+      paused: false,
+      pausedStages: ["verify"],
+    });
     expect(vi.getTimerCount()).toBe(0);
 
+    // 其他阶段（如 tag）在 verify 限流暂停期间应立即执行完成。
+    await queue.enqueue({ nodeId: "tag-1", stageId: "tag" });
+    await queue.enqueue({ nodeId: "tag-2", stageId: "tag" });
+    await queue.drain();
+    expect(queue.getSnapshot().tasks.filter((task) => task.stageId === "tag" && task.state === "completed")).toHaveLength(2);
+    expect(queue.getSnapshot().pausedStages).toEqual(["verify"]);
+
     await queue.resume();
+    expect(queue.getSnapshot().pausedStages).toEqual([]);
     await queue.drain();
     expect(queue.getSnapshot().tasks.filter((task) => task.state === "failed")).toHaveLength(4);
     vi.advanceTimersByTime(15_000);
     await queue.drain();
     expect(queue.getSnapshot().tasks.filter((task) => task.state === "failed")).toHaveLength(5);
     expect(queue.getSnapshot().paused).toBe(false);
+    expect(queue.getSnapshot().pausedStages).toEqual([]);
     expect(onRateLimitPause).toHaveBeenCalledTimes(1);
     await queue.dispose();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("persists pausedStages across reload and supports selective resumeStage", async () => {
+    const queue1 = new TaskQueue({
+      pluginDir: tmpDir,
+      settingsStore: makeSettingsStore({ concurrency: 2 }),
+      logger: makeLogger(),
+    });
+    await queue1.pauseStage("core");
+    await queue1.pauseStage("tag");
+    await queue1.enqueue({ nodeId: "core-1", stageId: "core" });
+    await queue1.enqueue({ nodeId: "tag-1", stageId: "tag" });
+    await queue1.enqueue({ nodeId: "verify-1", stageId: "verify" });
+    await queue1.dispose();
+
+    const persisted = JSON.parse(await readFile(path.join(tmpDir, QUEUE_STATE_RELATIVE_PATH), "utf8"));
+    expect(persisted).toMatchObject({ paused: false, pausedStages: ["tag", "core"] });
+
+    const ran: string[] = [];
+    const queue2 = new TaskQueue({
+      pluginDir: tmpDir,
+      settingsStore: makeSettingsStore({ concurrency: 2 }),
+      logger: makeLogger(),
+    });
+    queue2.registerExecutor("core", async () => {
+      ran.push("core");
+      return ok(undefined);
+    });
+    queue2.registerExecutor("tag", async () => {
+      ran.push("tag");
+      return ok(undefined);
+    });
+    queue2.registerExecutor("verify", async () => {
+      ran.push("verify");
+      return ok(undefined);
+    });
+    await queue2.initialize();
+    await queue2.drain();
+
+    expect(queue2.getSnapshot().pausedStages).toEqual(["tag", "core"]);
+    expect(ran).toEqual(["verify"]);
+
+    await queue2.resumeStage("core");
+    await queue2.drain();
+    expect(ran).toEqual(["verify", "core"]);
+    expect(queue2.getSnapshot().pausedStages).toEqual(["tag"]);
+    expect(queue2.getSnapshot().tasks.find((t) => t.stageId === "tag")?.state).toBe("pending");
+    await queue2.dispose();
+  });
+
+  it("preserves stage cooldowns on resume when preserveCooldowns is true", async () => {
+    vi.useFakeTimers();
+    const queue = new TaskQueue({
+      pluginDir: tmpDir,
+      settingsStore: makeSettingsStore({ concurrency: 2 }),
+      logger: makeLogger(),
+    });
+    const ran: string[] = [];
+    queue.registerExecutor("core", async () => {
+      ran.push("core");
+      return ok(undefined);
+    });
+    queue.registerExecutor("verify", async () => {
+      ran.push("verify");
+      return ok(undefined);
+    });
+
+    await queue.pause();
+    await queue.enqueue({ nodeId: "core-1", stageId: "core" });
+    await queue.enqueue({ nodeId: "verify-1", stageId: "verify" });
+    queue.cooldownStage("core", Date.now() + 60_000);
+    await queue.resume({ preserveCooldowns: true });
+    await queue.drain();
+
+    expect(ran).toEqual(["verify"]);
+    expect(queue.getSnapshot().tasks.find((t) => t.stageId === "core")?.state).toBe("pending");
+
+    vi.advanceTimersByTime(59_999);
+    await queue.drain();
+    expect(ran).toEqual(["verify"]);
+
+    vi.advanceTimersByTime(1);
+    await queue.drain();
+    expect(ran).toEqual(["verify", "core"]);
+    await queue.dispose();
+  });
+
+  it("never arms cooldown or pauses stage when an in-flight task settles with 429 during dispose", async () => {
+    vi.useFakeTimers();
+    const onRateLimitPause = vi.fn();
+    const queue = new TaskQueue({
+      pluginDir: tmpDir,
+      settingsStore: makeSettingsStore({ concurrency: 1 }),
+      logger: makeLogger(),
+      onRateLimitPause,
+    });
+    queue.registerExecutor("verify", async (_task, { signal }) => {
+      await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
+      return err("E202_RATE_LIMITED", "限流");
+    });
+    await queue.enqueue({ nodeId: "v-1", stageId: "verify" });
+    await queue.enqueue({ nodeId: "v-2", stageId: "verify" });
+    await queue.dispose();
+
+    expect(vi.getTimerCount()).toBe(0);
+    expect(queue.getSnapshot().pausedStages).toEqual([]);
+    expect(onRateLimitPause).not.toHaveBeenCalled();
   });
 
   it("resets on same-stage success and limits the cooldown to one minute", async () => {

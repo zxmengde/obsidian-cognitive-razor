@@ -447,6 +447,7 @@ export interface TaskRecord {
 
 export interface QueueSnapshot {
   paused: boolean;
+  pausedStages?: TaskStageId[];
   tasks: TaskRecord[];
 }
 

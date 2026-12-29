@@ -232,9 +232,9 @@ export class PluginRuntime {
       pluginDir: this.pluginAbsDir,
       settingsStore,
       logger: this.logger,
-      onRateLimitPause: (stageId) => {
+      onRateLimitPause: (stageId, count) => {
         const label = STAGE_LABELS[stageId] ?? stageId;
-        new Notice(`「${label}」连续触发限流，已暂停队列以保护剩余排队任务；稍后可点击「恢复队列」继续。`);
+        new Notice(`「${label}」连续 ${count} 次触发限流，已暂停该阶段任务（其他阶段继续运行）；稍后可在任务队列点击「恢复」。`);
       },
     });
 
@@ -869,6 +869,7 @@ export class PluginRuntime {
       subscribeQueue: (listener) => this.queue.subscribe(listener),
       pauseQueue: async () => { await this.queue.pause(); },
       resumeQueue: async () => { await this.queue.resume(); },
+      resumeStage: async (stageId) => { await this.queue.resumeStage(stageId); },
       cancelTask: async (id) => {
         const res = await this.queue.cancel(id);
         return res.ok ? ok(undefined) : res;

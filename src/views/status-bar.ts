@@ -4,6 +4,7 @@
  */
 
 import { setIcon } from "obsidian";
+import { STAGE_LABELS } from "../shared/stages";
 import type { QueueSnapshot } from "../shared/types";
 import type { WorkbenchPort } from "./port";
 
@@ -58,6 +59,7 @@ export class StatusBarController {
     const duplicateCount = this.port.getPendingDuplicates().length;
     const recoveryCount = this.port.getRecoveryOperations().length;
 
+    const pausedStages = snapshot.pausedStages ?? [];
     const parts = ["CR"];
     if (runningCount > 0) parts.push(`${runningCount} 运行中`);
     if (pendingCount > 0) parts.push(`${pendingCount} 排队`);
@@ -65,15 +67,22 @@ export class StatusBarController {
     if (duplicateCount > 0) parts.push(`${duplicateCount} 相似`);
     if (recoveryCount > 0) parts.push(`${recoveryCount} 待恢复`);
     if (snapshot.paused) parts.push("已暂停");
+    else if (pausedStages.length > 0) parts.push("部分暂停");
 
     this.textEl.setText(parts.join(" · "));
 
     this.itemEl.classList.toggle("is-active", runningCount > 0);
     this.itemEl.classList.toggle("is-error", failedCount > 0);
-    this.itemEl.classList.toggle("is-paused", snapshot.paused);
+    this.itemEl.classList.toggle("is-paused", snapshot.paused || pausedStages.length > 0);
+    const pausedSuffix =
+      !snapshot.paused && pausedStages.length > 0
+        ? `（限流暂停：${pausedStages.map((s) => STAGE_LABELS[s] ?? s).join("、")}）`
+        : "";
     this.itemEl.setAttribute(
       "title",
-      parts.length === 1 ? "Cognitive Razor 工作台（当前空闲）" : `Cognitive Razor：${parts.slice(1).join("，")}`,
+      parts.length === 1
+        ? "Cognitive Razor 工作台（当前空闲）"
+        : `Cognitive Razor：${parts.slice(1).join("，")}${pausedSuffix}`,
     );
   }
 

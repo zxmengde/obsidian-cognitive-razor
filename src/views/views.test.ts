@@ -191,7 +191,11 @@ function createMockWorkbenchPort() {
       queueListeners.forEach((cb) => cb(queue));
     }),
     resumeQueue: vi.fn(() => {
-      queue = { ...queue, paused: false };
+      queue = { ...queue, paused: false, pausedStages: [] };
+      queueListeners.forEach((cb) => cb(queue));
+    }),
+    resumeStage: vi.fn((stageId) => {
+      queue = { ...queue, pausedStages: (queue.pausedStages ?? []).filter((id) => id !== stageId) };
       queueListeners.forEach((cb) => cb(queue));
     }),
     cancelTask: vi.fn(async () => ok(undefined)),
@@ -380,6 +384,36 @@ describe("StatusBarController", () => {
     mock.setDuplicates([]);
     // 已释放监听，文本不再更新
     expect(el.textContent).toContain("1 相似");
+  });
+
+  it("shows partial pause status and stage labels when only specific stages are paused", () => {
+    const mock = createMockWorkbenchPort();
+    const el = augment(document.createElement("div"));
+    const ctrl = new StatusBarController(el, mock.port, vi.fn());
+
+    mock.setQueue({
+      paused: false,
+      pausedStages: ["core", "tag"],
+      tasks: [
+        {
+          id: "t1",
+          workflowId: "w1",
+          nodeId: "n1",
+          stageId: "verify",
+          queueOrder: 1,
+          state: "running",
+          createdAt: 1,
+          updatedAt: 1,
+          attempt: 1,
+        },
+      ],
+    });
+
+    expect(el.textContent).toContain("部分暂停");
+    expect(el.classList.contains("is-paused")).toBe(true);
+    expect(el.getAttribute("title")).toContain("撰写核心");
+    expect(el.getAttribute("title")).toContain("生成标签");
+    ctrl.dispose();
   });
 });
 
@@ -1037,6 +1071,45 @@ describe("WorkbenchView", () => {
     expect(visibleIds()).toEqual(["t-pend"]);
     clickTab("失败");
     expect(visibleIds()).toEqual(["t-fail"]);
+    await view.onClose();
+  });
+
+  it("renders paused-stage resume controls even when the queue is collapsed", async () => {
+    const mock = createMockWorkbenchPort();
+    mock.setQueue({
+      paused: false,
+      pausedStages: ["core", "tag"],
+      tasks: [
+        { id: "t-core", workflowId: "w1", nodeId: "n1", stageId: "core", queueOrder: 1, noteTitle: "笔记A", state: "pending", createdAt: 1, updatedAt: 1, attempt: 1 },
+        { id: "t-tag", workflowId: "w2", nodeId: "n2", stageId: "tag", queueOrder: 2, noteTitle: "笔记B", state: "pending", createdAt: 2, updatedAt: 2, attempt: 1 },
+      ],
+    });
+    const view = new WorkbenchView(new WorkspaceLeaf(), mock.port);
+    await view.onOpen();
+
+    // 收起任务队列
+    view.contentEl.querySelector<HTMLButtonElement>(".cr-section-toggle")!.click();
+    expect(view.contentEl.querySelector(".cr-queue-list")).toBeNull();
+    const banner = view.contentEl.querySelector(".cr-queue-paused-stages");
+    expect(banner).not.toBeNull();
+    expect(banner?.textContent).toContain("恢复撰写核心");
+    expect(banner?.textContent).toContain("恢复生成标签");
+    expect(banner?.textContent).toContain("恢复全部");
+
+    banner!.querySelector<HTMLButtonElement>('[data-resume-stage="core"]')!.click();
+    expect(mock.port.resumeStage).toHaveBeenCalledWith("core");
+
+    // 单阶段暂停时只显示该阶段恢复按钮，不显示「恢复全部」
+    expect(view.contentEl.querySelector('[data-resume-stage="all"]')).toBeNull();
+
+    // 重新设为两阶段暂停，点击「恢复全部」调用 resumeQueue
+    mock.setQueue({
+      paused: false,
+      pausedStages: ["core", "tag"],
+      tasks: [],
+    });
+    view.contentEl.querySelector<HTMLButtonElement>('[data-resume-stage="all"]')!.click();
+    expect(mock.port.resumeQueue).toHaveBeenCalledTimes(1);
     await view.onClose();
   });
 });

@@ -1039,6 +1039,7 @@ export class WorkbenchView extends ItemView {
     el.empty();
 
     const tasks = this.queueSnapshot.tasks;
+    const pausedStages = this.queueSnapshot.pausedStages ?? [];
     const runningCount = tasks.filter((t) => t.state === "running").length;
     const pendingCount = tasks.filter((t) => t.state === "pending").length;
     const failedCount = tasks.filter((t) => t.state === "failed" || t.state === "interrupted").length;
@@ -1052,6 +1053,9 @@ export class WorkbenchView extends ItemView {
     if (runningCount > 0) summaryBits.push(`${runningCount} 进行中`);
     if (pendingCount > 0) summaryBits.push(`${pendingCount} 排队中`);
     if (failedCount > 0) summaryBits.push(`${failedCount} 失败`);
+    if (!this.queueSnapshot.paused && pausedStages.length > 0) {
+      summaryBits.push(`${pausedStages.length} 阶段暂停`);
+    }
     toggle.createSpan({ text: summaryBits.join(" · ") });
     toggle.createSpan({ cls: "cr-chevron", text: this.queueExpanded ? "▾" : "▸" });
     toggle.addEventListener("click", () => {
@@ -1068,6 +1072,32 @@ export class WorkbenchView extends ItemView {
       if (this.queueSnapshot.paused) void this.port.resumeQueue();
       else void this.port.pauseQueue();
     });
+
+    if (!this.queueSnapshot.paused && pausedStages.length > 0) {
+      const banner = el.createDiv({ cls: "cr-queue-paused-stages" });
+      banner.createSpan({ text: "限流暂停：" });
+      for (const stageId of pausedStages) {
+        const label = STAGE_LABELS[stageId] ?? stageId;
+        const btn = banner.createEl("button", {
+          cls: "cr-btn-link",
+          text: `恢复${label}`,
+          attr: { type: "button", "data-resume-stage": stageId },
+        });
+        btn.addEventListener("click", () => {
+          void this.port.resumeStage?.(stageId);
+        });
+      }
+      if (pausedStages.length > 1) {
+        const allBtn = banner.createEl("button", {
+          cls: "cr-btn-link",
+          text: "恢复全部",
+          attr: { type: "button", "data-resume-stage": "all" },
+        });
+        allBtn.addEventListener("click", () => {
+          void this.port.resumeQueue();
+        });
+      }
+    }
 
     if (!this.queueExpanded) return;
 

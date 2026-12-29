@@ -532,6 +532,19 @@ button.cr-verify-issue__title:not(.clickable-icon):hover {
 }
 
 /* 任务队列 */
+.cr-queue-paused-stages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-warning);
+  font-size: 12px;
+}
+
 .cr-queue-bar {
   display: flex;
   align-items: center;

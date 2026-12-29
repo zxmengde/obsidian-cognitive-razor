@@ -259,13 +259,14 @@ export default class CognitiveRazorPlugin extends Plugin {
       startVerify: async (file) => (await asyncPort()).startVerify(file),
       startCards: async (file) => (await asyncPort()).startCards(file),
 
-      getQueueSnapshot: () => syncPort()?.getQueueSnapshot() ?? { paused: false, tasks: [] },
+      getQueueSnapshot: () => syncPort()?.getQueueSnapshot() ?? { paused: false, pausedStages: [], tasks: [] },
       subscribeQueue: (listener) => {
         this.queueListeners.add(listener);
         return () => { this.queueListeners.delete(listener); };
       },
       pauseQueue: async () => { await (await asyncPort()).pauseQueue(); },
       resumeQueue: async () => { await (await asyncPort()).resumeQueue(); },
+      resumeStage: async (stageId) => { await (await asyncPort()).resumeStage?.(stageId); },
       cancelTask: async (id) => (await asyncPort()).cancelTask(id),
       retryTask: async (id, confirmUncertain) => (await asyncPort()).retryTask(id, confirmUncertain),
       retryAllFailed: async () => (await asyncPort()).retryAllFailed(),
