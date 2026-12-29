@@ -410,6 +410,24 @@ export class DuplicateStore implements IDuplicateStore {
     });
   }
 
+  async dismissPairs(pairIds: readonly string[]): Promise<Result<number>> {
+    return this.enqueue(async () => {
+      const targetSet = new Set(pairIds);
+      if (targetSet.size === 0) return ok(0);
+      let count = 0;
+      const nextPairs = this.store.pairs.map((pair) => {
+        if (targetSet.has(pair.id) && pair.status !== "dismissed") {
+          count += 1;
+          return { ...pair, status: "dismissed" as const };
+        }
+        return pair;
+      });
+      if (count === 0) return ok(0);
+      const saved = await this.commitPairs(nextPairs);
+      return saved.ok ? ok(count) : saved;
+    });
+  }
+
   async removePairsByNodeId(nodeId: string): Promise<Result<number>> {
     return this.enqueue(async () => {
       const nextPairs = this.store.pairs.filter((pair) => pair.nodeIdA !== nodeId && pair.nodeIdB !== nodeId);

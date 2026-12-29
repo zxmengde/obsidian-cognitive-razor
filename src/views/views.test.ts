@@ -209,6 +209,7 @@ function createMockWorkbenchPort() {
       return () => dupListeners.delete(cb);
     },
     dismissDuplicate: vi.fn(async () => ok(undefined)),
+    dismissDuplicates: vi.fn(async (ids) => ok(ids.length)),
     previewMergeImpact: vi.fn(async (_pairId, canonicalId): Promise<{ ok: true; value: DuplicateMergeImpact }> => {
       const keepA = !canonicalId || canonicalId === "uid-a";
       return ok({
@@ -1110,6 +1111,120 @@ describe("WorkbenchView", () => {
     });
     view.contentEl.querySelector<HTMLButtonElement>('[data-resume-stage="all"]')!.click();
     expect(mock.port.resumeQueue).toHaveBeenCalledTimes(1);
+    await view.onClose();
+  });
+
+  it("groups duplicates into likely/cross/sibling tabs, filters by type, opens notes, and batch-dismisses", async () => {
+    const mock = createMockWorkbenchPort();
+    mock.setDuplicates([
+      {
+        ...makePairView(),
+        pair: { id: "p-likely", nodeIdA: "a1", nodeIdB: "b1", type: "domain", similarity: 0.95, status: "pending" },
+        nameA: "基础数学 (Pure Mathematics)",
+        nameB: "纯粹数学 (Pure Mathematics)",
+        pathA: "C-知识库/1-领域/基础数学.md",
+        pathB: "C-知识库/1-领域/纯粹数学.md",
+        parentsA: ["数学"],
+        parentsB: ["数学"],
+        category: "likely-duplicate",
+        lexicalDuplicate: true,
+      },
+      {
+        ...makePairView(),
+        pair: { id: "p-cross", nodeIdA: "a2", nodeIdB: "b2", type: "domain", similarity: 0.84, status: "pending" },
+        nameA: "软物质物理学 (Soft Matter Physics)",
+        nameB: "软物质化学 (Soft Matter Chemistry)",
+        pathA: "C-知识库/1-领域/软物质物理学.md",
+        pathB: "C-知识库/1-领域/软物质化学.md",
+        parentsA: ["凝聚态物理学"],
+        parentsB: ["材料化学"],
+        category: "cross-branch",
+        lexicalDuplicate: false,
+      },
+      {
+        ...makePairView(),
+        pair: { id: "p-sib-1", nodeIdA: "a3", nodeIdB: "b3", type: "theory", similarity: 0.90, status: "pending" },
+        nameA: "单弯结模型 (Single-Kink Model)",
+        nameB: "双弯结模型 (Double-Kink Model)",
+        pathA: "C-知识库/3-理论/单弯结模型.md",
+        pathB: "C-知识库/3-理论/双弯结模型.md",
+        parentsA: ["Matthews–Blakeslee 力平衡理论"],
+        parentsB: ["Matthews–Blakeslee 力平衡理论"],
+        category: "same-parent",
+        lexicalDuplicate: false,
+      },
+    ]);
+
+    const view = new WorkbenchView(new WorkspaceLeaf(), mock.port);
+    await view.onOpen();
+
+    // 默认落在「疑似重复」页签并标注「重名」
+    const visibleIds = () => Array.from(view.contentEl.querySelectorAll<HTMLElement>(".cr-dup-card")).map((el) => el.dataset.pairId);
+    expect(visibleIds()).toEqual(["p-likely"]);
+    expect(view.contentEl.querySelector(".cr-dup-card")?.textContent).toContain("重名");
+
+    // 点击标题打开对应笔记
+    view.contentEl.querySelector<HTMLButtonElement>(".cr-dup-card__link")!.click();
+    expect(mock.port.openFile).toHaveBeenCalledWith("C-知识库/1-领域/基础数学.md");
+
+    // 切换至「同父并列」页签并确认批量忽略
+    view.contentEl.querySelector<HTMLButtonElement>('[data-dup-tab="sibling"]')!.click();
+    expect(visibleIds()).toEqual(["p-sib-1"]);
+    view.contentEl.querySelector<HTMLButtonElement>('[data-dup-batch-dismiss="1"]')!.click();
+    expect(document.body.textContent).toContain("确认批量忽略");
+    const confirmBtn = Array.from(document.body.querySelectorAll("button")).find((b) => b.textContent === "确认忽略")!;
+    confirmBtn.click();
+    await Promise.resolve();
+    expect(mock.port.dismissDuplicates).toHaveBeenCalledWith(["p-sib-1"]);
+
+    // 切换至「全部」并按类型筛选「理论」
+    view.contentEl.querySelector<HTMLButtonElement>('[data-dup-tab="all"]')!.click();
+    expect(visibleIds()).toHaveLength(3);
+    const select = view.contentEl.querySelector<HTMLSelectElement>(".cr-dup-type-select")!;
+    select.value = "theory";
+    select.dispatchEvent(new Event("change"));
+    expect(visibleIds()).toEqual(["p-sib-1"]);
+    await view.onClose();
+  });
+
+  it("flags missing English names in expand candidates and lets users fill them inline before creating", async () => {
+    const mock = createMockWorkbenchPort();
+    const file = makeFile("C-知识库/3-理论/测试理论.md");
+    vi.mocked(mock.port.getExpandCandidates).mockResolvedValueOnce(ok([
+      {
+        name: { chinese: "线张力拖曳", english: "" },
+        type: "mechanism",
+        coreDefinition: "",
+        source: "hierarchical-expand",
+        parents: ["[[测试理论]]"],
+        exists: false,
+      },
+    ]));
+
+    const view = new WorkbenchView(new WorkspaceLeaf(), mock.port);
+    await view.onOpen();
+    await view.setActiveFile(file);
+    Array.from(view.contentEl.querySelectorAll("button")).find((b) => b.textContent === "拓展笔记")!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(view.contentEl.textContent).toContain("缺英文名");
+    const enInput = view.contentEl.querySelector<HTMLInputElement>('[data-expand-en-idx="0"]')!;
+    enInput.value = "Line Tension Drag";
+    enInput.dispatchEvent(new Event("input"));
+
+    view.contentEl.querySelector<HTMLButtonElement>('[data-expand-select="all"]')!.click();
+    const createBtn = Array.from(view.contentEl.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("创建选中"),
+    )!;
+    createBtn.click();
+    await Promise.resolve();
+
+    expect(mock.port.confirmExpand).toHaveBeenCalledWith([
+      expect.objectContaining({
+        name: { chinese: "线张力拖曳", english: "Line Tension Drag" },
+      }),
+    ]);
     await view.onClose();
   });
 });

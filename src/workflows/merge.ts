@@ -998,6 +998,8 @@ export class DuplicateMergeEngine {
       return err("E210_MODEL_OUTPUT_INVALID", "合并稿返回字段不完整");
     }
 
+    const canonicalName = payload.canonical.frontmatter.name;
+    const suggestedName = sanitized.name.trim();
     const draft: DuplicateMergeDraft = {
       pairId: payload.pairId,
       canonicalNodeId: payload.canonical.nodeId,
@@ -1005,10 +1007,13 @@ export class DuplicateMergeEngine {
       canonicalContentHash: payload.canonical.contentHash,
       redundantContentHash: payload.redundant.contentHash,
       body: sanitized.body,
-      name: sanitized.name.trim() || payload.canonical.frontmatter.name,
+      // 保留主笔记原名与文件名一致，模型建议的别称收进 aliases。
+      name: canonicalName,
       aliases: uniqueStrings([
         ...payload.canonical.frontmatter.aliases,
         ...payload.redundant.frontmatter.aliases,
+        payload.redundant.frontmatter.name,
+        ...(suggestedName && suggestedName !== canonicalName ? [suggestedName] : []),
         ...sanitized.aliases,
       ]),
       tags: uniqueStrings([
@@ -1113,11 +1118,13 @@ export class DuplicateMergeEngine {
       return err("E311_NOT_FOUND", "重复对涉及的笔记已不存在");
     }
 
+    const canonicalName = canonical.value.frontmatter.name;
+    const extraAlias = draft.name.trim() && draft.name.trim() !== canonicalName ? [draft.name.trim()] : [];
     const targetFm: CRFrontmatter = {
       ...canonical.value.frontmatter,
-      name: draft.name.trim() || canonical.value.frontmatter.name,
+      name: canonicalName,
       updated: formatCRTimestamp(),
-      aliases: uniqueStrings(draft.aliases),
+      aliases: uniqueStrings([...draft.aliases, ...extraAlias]),
       tags: uniqueStrings(draft.tags),
       parents: normalizeParents(uniqueStrings(draft.parents)),
       sourceUids: uniqueStrings(draft.sourceUids),
@@ -1259,7 +1266,7 @@ export class DuplicateMergeEngine {
 
     // 2) canonical-written -> links-repaired
     if (operation.phase === "canonical-written") {
-      const targetName = preview.draft.name.trim() || preview.canonical.frontmatter.name;
+      const targetName = preview.canonical.frontmatter.name;
       for (const entry of preview.linkRepairPlan.entries) {
         if (this.disposed) return err("E310_INVALID_STATE", "合并服务已停止");
         const abstractFile = this.deps.app.vault.getAbstractFileByPath(entry.path);

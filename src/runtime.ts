@@ -51,7 +51,7 @@ import type {
   VerifyIssue,
   WriteTaskStageId,
 } from "./shared/types";
-import { err, formatConceptName, fullySelectedIssues, ok, sha256Hex } from "./shared/utils";
+import { classifyDuplicatePair, err, extractLinkTarget, formatConceptName, fullySelectedIssues, ok, sha256Hex } from "./shared/utils";
 import {
   DuplicateStore,
   Logger,
@@ -379,7 +379,18 @@ export class PluginRuntime {
         void this.duplicateStore.removePairsByNodeId(cruid);
       }
     });
-    this.eventRefs.push(delRef);
+    const renameRef = this.app.vault.on("rename", (file, oldPath) => {
+      if (!(file instanceof TFile)) return;
+      const fmCruid: unknown = this.app.metadataCache?.getFileCache?.(file)?.frontmatter?.cruid;
+      const cruid =
+        this.notesStore.getCruidByPath(file.path) ??
+        this.notesStore.getCruidByPath(oldPath) ??
+        (typeof fmCruid === "string" ? fmCruid.trim() : "");
+      if (cruid) {
+        void this.queue.updateFileLocation(cruid, file.path, file.basename);
+      }
+    });
+    this.eventRefs.push(delRef, renameRef);
 
     this.ready = true;
     this.logger.info("PluginRuntime", "Cognitive Razor 运行时已就绪");
@@ -886,11 +897,28 @@ export class PluginRuntime {
       clearTerminalTasks: () => this.queue.clearTerminal(),
 
       getPendingDuplicates: (): DuplicatePairView[] => {
+        const readParentLabels = (file: TFile | undefined): string[] => {
+          if (!file) return [];
+          const raw: unknown = this.app.metadataCache?.getFileCache?.(file)?.frontmatter?.parents;
+          if (!raw) return [];
+          const list = Array.isArray(raw) ? raw : [raw];
+          return list
+            .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+            .map((item) => {
+              const target = extractLinkTarget(item);
+              return (target.split("/").pop() ?? target).trim();
+            })
+            .filter(Boolean);
+        };
         const pairs = this.duplicateStore.getPendingPairs();
         const tasks = this.queue.getSnapshot().tasks;
         return pairs.map((pair) => {
           const fileA = this.notesStore.getFileByCruid(pair.nodeIdA);
           const fileB = this.notesStore.getFileByCruid(pair.nodeIdB);
+          const nameA = fileA?.basename ?? pair.nodeIdA;
+          const nameB = fileB?.basename ?? pair.nodeIdB;
+          const parentsA = readParentLabels(fileA);
+          const parentsB = readParentLabels(fileB);
           const wfId = mergeWorkflowId(pair.id);
           const mergeTask = [...tasks]
             .reverse()
@@ -904,12 +932,24 @@ export class PluginRuntime {
             draftStatus = "ready";
             draftTaskId = mergeTask?.id;
           }
+          const cls = classifyDuplicatePair({
+            nameA,
+            nameB,
+            parentsA,
+            parentsB,
+            similarity: pair.similarity,
+            hasDraft: Boolean(draftStatus),
+          });
           return {
             pair,
-            nameA: fileA?.basename ?? pair.nodeIdA,
-            nameB: fileB?.basename ?? pair.nodeIdB,
+            nameA,
+            nameB,
             pathA: fileA?.path ?? "",
             pathB: fileB?.path ?? "",
+            parentsA,
+            parentsB,
+            category: cls.category,
+            lexicalDuplicate: cls.lexicalDuplicate,
             draftStatus,
             draftTaskId,
           };
@@ -917,6 +957,7 @@ export class PluginRuntime {
       },
       subscribeDuplicates: (listener) => this.duplicateStore.subscribe(listener),
       dismissDuplicate: (pairId) => this.duplicateStore.dismissPair(pairId),
+      dismissDuplicates: (pairIds) => this.duplicateStore.dismissPairs(pairIds),
       previewMergeImpact: (pairId, canonicalNodeId): Promise<Result<DuplicateMergeImpact>> => {
         const pair = this.duplicateStore.getPair(pairId);
         const target = canonicalNodeId ?? pair?.nodeIdA ?? "";

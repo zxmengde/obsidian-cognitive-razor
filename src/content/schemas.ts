@@ -79,8 +79,13 @@ function wrapFormat(name: string, schema: JsonSchemaNode, description?: string):
   };
 }
 
+const BILINGUAL_NAME_DESC = "概念标准名；有通行英文名时统一写作「中文名 (English Name)」，确无可靠通行英文名时仅写中文。";
+
 function classifiedNamedItem(description: string): JsonSchemaNode {
-  const base = { name: { type: "string" }, description: { type: "string", description } };
+  const base = {
+    name: { type: "string", description: BILINGUAL_NAME_DESC },
+    description: { type: "string", description },
+  };
   return {
     anyOf: [
       { type: "object", required: ["name", "description"], properties: base },
@@ -117,7 +122,7 @@ const WRITE_FIELD_SCHEMAS: Readonly<Record<CRType, Readonly<Record<string, JsonS
       items: {
         type: "object",
         required: ["name", "description"],
-        properties: { name: { type: "string" }, description: { type: "string", description: "核心问题与研究联系。" } },
+        properties: { name: { type: "string", description: BILINGUAL_NAME_DESC }, description: { type: "string", description: "核心问题与研究联系。" } },
       },
     },
   },
@@ -147,7 +152,7 @@ const WRITE_FIELD_SCHEMAS: Readonly<Record<CRType, Readonly<Record<string, JsonS
         type: "object",
         required: ["name", "status", "brief"],
         properties: {
-          name: { type: "string" },
+          name: { type: "string", description: BILINGUAL_NAME_DESC },
           status: { type: "string", enum: THEORY_STATUSES, description: "理论在当前议题中的学术状态。" },
           brief: { type: "string", description: "理论如何回应议题。" },
         },
@@ -177,7 +182,7 @@ const WRITE_FIELD_SCHEMAS: Readonly<Record<CRType, Readonly<Record<string, JsonS
       items: {
         type: "object",
         required: ["name", "role", "attributes"],
-        properties: { name: { type: "string" }, role: { type: "string" }, attributes: { type: "string" } },
+        properties: { name: { type: "string", description: BILINGUAL_NAME_DESC }, role: { type: "string" }, attributes: { type: "string" } },
       },
     },
     mechanisms: {
@@ -186,7 +191,7 @@ const WRITE_FIELD_SCHEMAS: Readonly<Record<CRType, Readonly<Record<string, JsonS
       items: {
         type: "object",
         required: ["name", "process", "function"],
-        properties: { name: { type: "string" }, process: { type: "string" }, function: { type: "string" } },
+        properties: { name: { type: "string", description: BILINGUAL_NAME_DESC }, process: { type: "string" }, function: { type: "string" } },
       },
     },
   },

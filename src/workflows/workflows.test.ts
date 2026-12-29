@@ -972,6 +972,31 @@ describe("TaskQueue", () => {
     expect(onRateLimitPause).not.toHaveBeenCalled();
   });
 
+  it("updates filePath and noteTitle for pending tasks and persists across reload", async () => {
+    const queue1 = new TaskQueue({
+      pluginDir: tmpDir,
+      settingsStore: makeSettingsStore(),
+      logger: makeLogger(),
+    });
+    await queue1.pause();
+    await queue1.enqueue({ nodeId: "n-rename", stageId: "core", filePath: "C-知识库/5-机制/旧名.md", noteTitle: "旧名" });
+    await queue1.enqueue({ nodeId: "n-rename", stageId: "tag", filePath: "C-知识库/5-机制/旧名.md", noteTitle: "旧名" });
+    const res = await queue1.updateFileLocation("n-rename", "C-知识库/5-机制/旧名 (Old Name).md", "旧名 (Old Name)");
+    expect(res).toEqual({ ok: true, value: 2 });
+    await queue1.dispose();
+
+    const queue2 = new TaskQueue({
+      pluginDir: tmpDir,
+      settingsStore: makeSettingsStore(),
+      logger: makeLogger(),
+    });
+    await queue2.initialize();
+    const tasks = queue2.getSnapshot().tasks.filter((t) => t.nodeId === "n-rename");
+    expect(tasks).toHaveLength(2);
+    expect(tasks.every((t) => t.filePath === "C-知识库/5-机制/旧名 (Old Name).md" && t.noteTitle === "旧名 (Old Name)")).toBe(true);
+    await queue2.dispose();
+  });
+
   it("resets on same-stage success and limits the cooldown to one minute", async () => {
     vi.useFakeTimers();
     const queue = new TaskQueue({ pluginDir: tmpDir, settingsStore: makeSettingsStore({ concurrency: 1 }), logger: makeLogger() });
@@ -1529,7 +1554,7 @@ describe("DuplicateMergeEngine", () => {
         canonicalContentHash: sha256Hex(canonicalRaw),
         redundantContentHash: sha256Hex(redundantRaw),
         body: "整合后的正文",
-        name: "新名称",
+        name: "模型建议改名",
         aliases: [],
         tags: [],
         parents: [],
@@ -1557,6 +1582,11 @@ describe("DuplicateMergeEngine", () => {
     expect(updatedRef).toContain("[[C-知识库/4-实体/新名称|新名称]]");
     expect(updatedRef).toContain("[[C-知识库/4-实体/新名称|自定义说明]]");
     expect(updatedRef).toContain("\"[[C-知识库/4-实体/新名称]]\"");
+
+    // 确认保留主笔记原 name 与文件名一致，并把模型建议改名收入 aliases
+    const updatedCanonical = vault.contents.get("C-知识库/4-实体/新名称.md") ?? "";
+    expect(updatedCanonical).toContain("name: \"新名称\"");
+    expect(updatedCanonical).toContain("模型建议改名");
 
     // 确认后台 reindex 被触发并放行
     await new Promise((r) => setTimeout(r, 10));

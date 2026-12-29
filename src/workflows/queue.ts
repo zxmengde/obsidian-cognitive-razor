@@ -718,6 +718,29 @@ export class TaskQueue {
     }
   }
 
+  async updateFileLocation(nodeId: string, filePath: string, noteTitle?: string): Promise<Result<number>> {
+    if (this.disposed) return ok(0);
+    let updated = 0;
+    const now = Date.now();
+    for (const task of this.tasks.values()) {
+      if (task.nodeId !== nodeId) continue;
+      if (task.state !== "pending" && task.state !== "failed" && task.state !== "interrupted") continue;
+      const nextTitle = noteTitle?.trim();
+      const pathChanged = task.filePath !== filePath;
+      const titleChanged = Boolean(nextTitle && task.noteTitle !== nextTitle);
+      if (!pathChanged && !titleChanged) continue;
+      task.filePath = filePath;
+      if (nextTitle) task.noteTitle = nextTitle;
+      task.updatedAt = now;
+      updated += 1;
+    }
+    if (updated === 0) return ok(0);
+    const saved = await this.persist();
+    if (!saved.ok) return saved;
+    this.notifyImmediate();
+    return ok(updated);
+  }
+
   async cancel(taskId: string): Promise<Result<boolean>> {
     const task = this.tasks.get(taskId);
     if (!task) return err("E311_NOT_FOUND", "任务不存在");

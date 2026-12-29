@@ -247,6 +247,127 @@ export function sanitizeStructuredValue<T>(value: T): T {
   return value;
 }
 
+export type DuplicateCategory = "likely-duplicate" | "cross-branch" | "same-parent";
+
+export interface DuplicateClassification {
+  category: DuplicateCategory;
+  lexicalDuplicate: boolean;
+  sharedParents: string[];
+}
+
+const EN_DUPLICATE_STOPWORDS = new Set([
+  "the",
+  "of",
+  "and",
+  "in",
+  "for",
+  "a",
+  "an",
+  "to",
+  "theory",
+  "model",
+  "models",
+]);
+
+const ZH_DISCIPLINE_AFFIXES = new Set([
+  "物理学",
+  "化学",
+  "力学",
+  "工程学",
+  "材料学",
+  "科学",
+  "物理",
+  "材料",
+  "工程",
+]);
+
+function normalizeEnglishTokens(english: string): Set<string> {
+  const out = new Set<string>();
+  const parts = english.normalize("NFKC").toLowerCase().split(/[^a-z0-9]+/);
+  for (const raw of parts) {
+    if (!raw || EN_DUPLICATE_STOPWORDS.has(raw)) continue;
+    const singular = raw.length > 3 && raw.endsWith("s") && !raw.endsWith("ss") ? raw.slice(0, -1) : raw;
+    out.add(singular);
+  }
+  return out;
+}
+
+function normalizeChineseCore(chinese: string): string {
+  return chinese.normalize("NFKC").toLowerCase().replace(/[\s·\-–—_()（）]/g, "");
+}
+
+function normalizeParentLabel(raw: string): string {
+  const target = extractLinkTarget(raw);
+  return (target.split("/").pop() ?? target).trim();
+}
+
+function hasLexicalDuplicate(nameA: string, nameB: string): boolean {
+  const parsedA = parseConceptName(nameA);
+  const parsedB = parseConceptName(nameB);
+  const enNormA = parsedA.english.normalize("NFKC").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const enNormB = parsedB.english.normalize("NFKC").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const enTokensA = enNormA ? normalizeEnglishTokens(parsedA.english) : new Set<string>();
+  const enTokensB = enNormB ? normalizeEnglishTokens(parsedB.english) : new Set<string>();
+
+  if (enTokensA.size > 0 && enTokensB.size > 0) {
+    if (enNormA === enNormB) return true;
+    let inter = 0;
+    for (const tok of enTokensA) {
+      if (enTokensB.has(tok)) inter += 1;
+    }
+    const union = enTokensA.size + enTokensB.size - inter;
+    const minSize = Math.min(enTokensA.size, enTokensB.size);
+    if (minSize === 1 && enTokensA.size === 1 && enTokensB.size === 1 && inter === 1) return true;
+    if (minSize >= 2 && union > 0 && inter / union >= 0.75) return true;
+    return false;
+  }
+
+  const zhA = normalizeChineseCore(parsedA.chinese);
+  const zhB = normalizeChineseCore(parsedB.chinese);
+  if (!zhA || !zhB) return false;
+  if (zhA === zhB) return true;
+  const [shorter, longer] = zhA.length <= zhB.length ? [zhA, zhB] : [zhB, zhA];
+  if (shorter.length >= 5 && longer.includes(shorter) && shorter.length / longer.length >= 0.65) {
+    const idx = longer.indexOf(shorter);
+    const diff = `${longer.slice(0, idx)}${longer.slice(idx + shorter.length)}`;
+    if (!ZH_DISCIPLINE_AFFIXES.has(diff)) return true;
+  }
+  return false;
+}
+
+/** 将相似候选划分为疑似重复、跨分支启发与同父并列三类（纯本地计算，无模型请求）。 */
+export function classifyDuplicatePair(input: {
+  nameA: string;
+  nameB: string;
+  parentsA: readonly string[];
+  parentsB: readonly string[];
+  similarity: number;
+  hasDraft?: boolean;
+}): DuplicateClassification {
+  const parentsA = input.parentsA.map(normalizeParentLabel).filter(Boolean);
+  const parentsBSet = new Set(input.parentsB.map(normalizeParentLabel).filter(Boolean).map((p) => p.toLowerCase()));
+  const sharedParents: string[] = [];
+  const seenShared = new Set<string>();
+  for (const label of parentsA) {
+    const key = label.toLowerCase();
+    if (parentsBSet.has(key) && !seenShared.has(key)) {
+      seenShared.add(key);
+      sharedParents.push(label);
+    }
+  }
+
+  const lexicalDuplicate = hasLexicalDuplicate(input.nameA, input.nameB);
+  let category: DuplicateCategory;
+  if (input.hasDraft || lexicalDuplicate || (input.similarity >= 0.9 && sharedParents.length === 0)) {
+    category = "likely-duplicate";
+  } else if (sharedParents.length > 0) {
+    category = "same-parent";
+  } else {
+    category = "cross-branch";
+  }
+  return { category, lexicalDuplicate, sharedParents };
+}
+
 /** 脱敏日志与错误原文中的 API Key。 */
 export function sanitizeSecret(text: string, secret?: string): string {
   let out = text;

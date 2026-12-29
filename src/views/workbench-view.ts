@@ -21,7 +21,7 @@ import {
   type TaskRecord,
   type VerifyIssue,
 } from "../shared/types";
-import { err, extractLinkTarget, formatConceptName } from "../shared/utils";
+import { classifyDuplicatePair, err, extractLinkTarget, formatConceptName, type DuplicateCategory } from "../shared/utils";
 import { MergeModal } from "./merge-modal";
 import { PatchReviewModal } from "./patch-review-modal";
 import type { ActiveNoteInfo, DuplicatePairView, VerifyFixResult, WorkbenchPort } from "./port";
@@ -131,6 +131,12 @@ export class WorkbenchView extends ItemView {
   private queueSnapshot: QueueSnapshot = { paused: false, tasks: [] };
   private queueFilter: QueueFilter = "all";
   private queueExpanded = true;
+
+  // ---- 相似笔记分组与筛选状态 ----
+  private dupExpanded = true;
+  private dupTab: "likely" | "cross" | "sibling" | "all" = "likely";
+  private dupTabUserChosen = false;
+  private dupTypeFilter: CRType | "all" = "all";
 
   // ---- DOM 分区容器（局部重绘，保持输入焦点与滚动位置） ----
   private createSectionEl: HTMLElement | null = null;
@@ -796,10 +802,11 @@ export class WorkbenchView extends ItemView {
     this.expandCandidates.forEach((candidate, idx) => {
       const disabled = candidate.exists && !candidate.update;
       const checked = this.expandChecked.has(idx);
-      const row = list.createEl("label", {
+      const row = list.createDiv({
         cls: `cr-expand-row${disabled ? " is-exists" : ""}${checked ? " is-selected" : ""}`,
       });
-      const cb = row.createEl("input", {
+      const mainLabel = row.createEl("label", { cls: "cr-expand-row__main" });
+      const cb = mainLabel.createEl("input", {
         cls: "cr-compact-check",
         attr: { type: "checkbox" },
       });
@@ -810,7 +817,7 @@ export class WorkbenchView extends ItemView {
         else this.expandChecked.delete(idx);
         this.renderNoteSection();
       });
-      const body = row.createDiv({ cls: "cr-expand-row__body" });
+      const body = mainLabel.createDiv({ cls: "cr-expand-row__body" });
       body.createSpan({ cls: "cr-badge cr-badge--type", text: CR_TYPE_LABELS[candidate.type] });
       const titleEl = body.createSpan({ cls: "cr-expand-row__name" });
       if (candidate.name.chinese && candidate.name.english) {
@@ -818,6 +825,10 @@ export class WorkbenchView extends ItemView {
         titleEl.createSpan({ cls: "cr-expand-row__en", text: ` (${candidate.name.english})` });
       } else {
         titleEl.setText(formatConceptName(candidate.name));
+      }
+      const missingEnglish = !candidate.exists && !candidate.name.english.trim();
+      if (missingEnglish) {
+        body.createSpan({ cls: "cr-badge cr-badge--warn", text: "缺英文名" });
       }
       if (candidate.exists) {
         body.createSpan({ cls: "cr-badge", text: "已存在" });
@@ -831,6 +842,22 @@ export class WorkbenchView extends ItemView {
             : []),
         ];
         body.createDiv({ cls: "cr-muted-hint cr-expand-row__update", text: changes.join("；") });
+      }
+      if (missingEnglish) {
+        const enInput = row.createEl("input", {
+          cls: "cr-expand-en-input",
+          attr: {
+            type: "text",
+            placeholder: "补充英文名（可选，提交时自动拼为 中文 (English)）",
+            "data-expand-en-idx": String(idx),
+            "aria-label": `${candidate.name.chinese} 英文名`,
+          },
+        });
+        enInput.value = candidate.name.english;
+        enInput.addEventListener("input", () => {
+          // 仅就地更新候选对象，避免每次按键重绘销毁输入框焦点。
+          candidate.name = { ...candidate.name, english: enInput.value.trim() };
+        });
       }
     });
 
@@ -1256,6 +1283,21 @@ export class WorkbenchView extends ItemView {
   // Section 4: 相似笔记与恢复记录
   // ==========================================================================
 
+  private classifyDuplicateItem(item: DuplicatePairView): { category: DuplicateCategory; lexicalDuplicate: boolean } {
+    if (item.category) {
+      return { category: item.category, lexicalDuplicate: Boolean(item.lexicalDuplicate) };
+    }
+    const cls = classifyDuplicatePair({
+      nameA: item.nameA,
+      nameB: item.nameB,
+      parentsA: item.parentsA ?? [],
+      parentsB: item.parentsB ?? [],
+      similarity: item.pair.similarity,
+      hasDraft: Boolean(item.draftStatus),
+    });
+    return { category: cls.category, lexicalDuplicate: cls.lexicalDuplicate };
+  }
+
   private renderDuplicatesSection(): void {
     const el = this.dupSectionEl;
     if (!el) return;
@@ -1265,13 +1307,32 @@ export class WorkbenchView extends ItemView {
     const recoveries = this.port.getRecoveryOperations();
     const total = duplicates.length + recoveries.length;
 
+    const classified = duplicates.map((item) => ({ item, ...this.classifyDuplicateItem(item) }));
+    const likelyCount = classified.filter((entry) => entry.category === "likely-duplicate").length;
+    const crossCount = classified.filter((entry) => entry.category === "cross-branch").length;
+    const siblingCount = classified.filter((entry) => entry.category === "same-parent").length;
+
     const header = el.createDiv({ cls: "cr-wb-section__header" });
-    header.createEl("h3", { text: total > 0 ? `相似笔记（${total}）` : "相似笔记" });
+    const toggle = header.createEl("button", {
+      cls: "cr-section-toggle",
+      attr: { type: "button", "aria-expanded": String(this.dupExpanded) },
+    });
+    const summaryBits = [total > 0 ? `相似笔记（${total}）` : "相似笔记"];
+    if (likelyCount > 0) summaryBits.push(`疑似重复 ${likelyCount}`);
+    if (crossCount > 0) summaryBits.push(`跨分支 ${crossCount}`);
+    if (siblingCount > 0) summaryBits.push(`同父 ${siblingCount}`);
+    toggle.createSpan({ text: summaryBits.join(" · ") });
+    toggle.createSpan({ cls: "cr-chevron", text: this.dupExpanded ? "▾" : "▸" });
+    toggle.addEventListener("click", () => {
+      this.dupExpanded = !this.dupExpanded;
+      this.renderDuplicatesSection();
+    });
 
     if (total === 0) {
       el.createDiv({ cls: "cr-wb-calm-line", text: "暂无相似笔记或待恢复合并。" });
       return;
     }
+    if (!this.dupExpanded) return;
 
     if (recoveries.length > 0) {
       const recWrap = el.createDiv({ cls: "cr-recovery-list" });
@@ -1305,25 +1366,143 @@ export class WorkbenchView extends ItemView {
       }
     }
 
+    if (duplicates.length === 0) return;
+
+    // 用户未手动切页时，若「疑似重复」为空则自动落到有内容的首个分组，避免打开即空白。
+    let activeTab = this.dupTab;
+    if (!this.dupTabUserChosen && activeTab === "likely" && likelyCount === 0) {
+      if (crossCount > 0) activeTab = "cross";
+      else if (siblingCount > 0) activeTab = "sibling";
+      else activeTab = "all";
+    }
+
+    const tabs = el.createDiv({ cls: "cr-dup-tabs" });
+    const tabDefs: Array<{ key: "likely" | "cross" | "sibling" | "all"; label: string }> = [
+      { key: "likely", label: `疑似重复（${likelyCount}）` },
+      { key: "cross", label: `跨分支启发（${crossCount}）` },
+      { key: "sibling", label: `同父并列（${siblingCount}）` },
+      { key: "all", label: `全部（${duplicates.length}）` },
+    ];
+    for (const tab of tabDefs) {
+      const btn = tabs.createEl("button", {
+        cls: `cr-tab${activeTab === tab.key ? " is-active" : ""}`,
+        text: tab.label,
+        attr: { type: "button", "data-dup-tab": tab.key },
+      });
+      btn.addEventListener("click", () => {
+        this.dupTab = tab.key;
+        this.dupTabUserChosen = true;
+        this.renderDuplicatesSection();
+      });
+    }
+
+    const tabEntries = classified.filter((entry) => {
+      if (activeTab === "likely") return entry.category === "likely-duplicate";
+      if (activeTab === "cross") return entry.category === "cross-branch";
+      if (activeTab === "sibling") return entry.category === "same-parent";
+      return true;
+    });
+
+    const visible = this.dupTypeFilter === "all"
+      ? tabEntries
+      : tabEntries.filter((entry) => entry.item.pair.type === this.dupTypeFilter);
+    const dismissableIds = visible
+      .filter((entry) => entry.item.draftStatus !== "generating")
+      .map((entry) => entry.item.pair.id);
+
+    const subbar = el.createDiv({ cls: "cr-dup-subbar" });
+    const typeSelect = subbar.createEl("select", {
+      cls: "cr-dup-type-select",
+      attr: { "aria-label": "按类型筛选相似笔记" },
+    });
+    const allOpt = typeSelect.createEl("option", { text: `全部类型（${tabEntries.length}）`, attr: { value: "all" } });
+    allOpt.value = "all";
+    allOpt.selected = this.dupTypeFilter === "all";
+    for (const type of CR_TYPES) {
+      const count = tabEntries.filter((entry) => entry.item.pair.type === type).length;
+      const opt = typeSelect.createEl("option", {
+        text: `${CR_TYPE_LABELS[type]}（${count}）`,
+        attr: { value: type },
+      });
+      opt.value = type;
+      opt.selected = this.dupTypeFilter === type;
+    }
+    typeSelect.addEventListener("change", () => {
+      this.dupTypeFilter = typeSelect.value as CRType | "all";
+      this.renderDuplicatesSection();
+    });
+
+    const batchBtn = subbar.createEl("button", {
+      cls: "cr-btn-link",
+      text: `批量忽略本页（${dismissableIds.length}）`,
+      attr: { type: "button", "data-dup-batch-dismiss": "1" },
+    });
+    batchBtn.disabled = dismissableIds.length === 0;
+    batchBtn.addEventListener("click", () => {
+      new ActionConfirmModal(
+        this.app,
+        "确认批量忽略",
+        `将把当前筛选下的 ${dismissableIds.length} 对相似候选标记为已忽略，不会删除任何笔记。`,
+        "确认忽略",
+        () => {
+          void this.handleBatchDismissDuplicates(dismissableIds);
+        },
+        false,
+      ).open();
+    });
+
+    if (visible.length === 0) {
+      el.createDiv({ cls: "cr-wb-calm-line", text: "当前分类下没有相似笔记，可切换上方标签查看其他分组。" });
+      return;
+    }
+
     const dupList = el.createDiv({ cls: "cr-dup-list" });
-    for (const item of duplicates) {
-      this.renderDuplicateCard(dupList, item);
+    for (const entry of visible) {
+      this.renderDuplicateCard(dupList, entry.item, entry.lexicalDuplicate);
     }
   }
 
-  private renderDuplicateCard(list: HTMLElement, item: DuplicatePairView): void {
+  private renderDuplicateCard(list: HTMLElement, item: DuplicatePairView, lexicalDuplicate = false): void {
     const card = list.createDiv({ cls: "cr-dup-card" });
     card.dataset.pairId = item.pair.id;
 
     const names = card.createDiv({ cls: "cr-dup-card__names" });
-    names.createDiv({ text: item.nameA });
-    names.createDiv({ text: item.nameB });
+    const renderEntry = (name: string, filePath: string, parents?: string[]): void => {
+      const entry = names.createDiv({ cls: "cr-dup-card__entry" });
+      if (filePath) {
+        const linkBtn = entry.createEl("button", {
+          cls: "cr-dup-card__link",
+          text: name,
+          attr: { type: "button", title: filePath },
+        });
+        linkBtn.addEventListener("click", () => {
+          void this.port.openFile?.(filePath);
+        });
+      } else {
+        entry.createSpan({ text: name });
+      }
+      if (parents && parents.length > 0) {
+        entry.createSpan({ cls: "cr-dup-card__parent", text: `← ${parents.join(" / ")}` });
+      }
+    };
+    renderEntry(item.nameA, item.pathA, item.parentsA);
+    renderEntry(item.nameB, item.pathB, item.parentsB);
 
     const actions = card.createDiv({ cls: "cr-dup-card__actions" });
+    actions.createSpan({
+      cls: "cr-badge cr-badge--type",
+      text: CR_TYPE_LABELS[item.pair.type],
+    });
     actions.createSpan({
       cls: "cr-badge cr-badge--sim",
       text: `${Math.round(item.pair.similarity * 100)}%`,
     });
+    if (lexicalDuplicate) {
+      actions.createSpan({
+        cls: "cr-badge cr-badge--warn",
+        text: "重名",
+      });
+    }
 
     if (item.draftStatus) {
       actions.createSpan({
@@ -1362,6 +1541,30 @@ export class WorkbenchView extends ItemView {
     if (!result.ok) {
       new Notice(result.error.message);
       return;
+    }
+    this.renderDuplicatesSection();
+  }
+
+  private async handleBatchDismissDuplicates(pairIds: readonly string[]): Promise<void> {
+    if (pairIds.length === 0) return;
+    if (this.port.dismissDuplicates) {
+      const result = await this.port.dismissDuplicates(pairIds);
+      if (!result.ok) {
+        new Notice(result.error.message);
+        return;
+      }
+      new Notice(`已忽略 ${result.value} 对相似候选。`);
+    } else {
+      let dismissed = 0;
+      for (const id of pairIds) {
+        const res = await this.port.dismissDuplicate(id);
+        if (!res.ok) {
+          new Notice(res.error.message);
+          break;
+        }
+        dismissed += 1;
+      }
+      new Notice(`已忽略 ${dismissed} 对相似候选。`);
     }
     this.renderDuplicatesSection();
   }

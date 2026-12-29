@@ -27,6 +27,7 @@ import type {
   VectorMaintenanceReport,
   VerifyIssue,
 } from "../shared/types";
+import type { DuplicateCategory } from "../shared/utils";
 
 // ============================================================================
 // 视图模型（View Models）
@@ -76,6 +77,10 @@ export interface DuplicatePairView {
   nameB: string;
   pathA: string;
   pathB: string;
+  parentsA?: string[];
+  parentsB?: string[];
+  category?: DuplicateCategory;
+  lexicalDuplicate?: boolean;
   draftStatus?: "generating" | "ready";
   draftTaskId?: string;
 }
@@ -181,6 +186,7 @@ export interface WorkbenchPort {
   getPendingDuplicates(): DuplicatePairView[];
   subscribeDuplicates(listener: () => void): () => void;
   dismissDuplicate(pairId: string): Promise<Result<void>>;
+  dismissDuplicates?(pairIds: readonly string[]): Promise<Result<number>>;
   previewMergeImpact(pairId: string, canonicalNodeId?: string): Promise<Result<DuplicateMergeImpact>>;
   startMergeDraft(pairId: string, canonicalNodeId: string): Promise<Result<{ taskId: string }>>;
   getMergeDraft(pairId: string): MergeDraftStatus;

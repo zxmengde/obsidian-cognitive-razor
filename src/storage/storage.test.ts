@@ -6,7 +6,7 @@ import { TFile, normalizePath, parseYaml } from "obsidian";
 import type { App, Vault } from "obsidian";
 import { DEFAULT_DIRECTORY_SCHEME, createDefaultSettings } from "../shared/types";
 import type { ConfirmedConcept, PluginSettings } from "../shared/types";
-import { VERIFY_END, VERIFY_START } from "../shared/utils";
+import { VERIFY_END, VERIFY_START, classifyDuplicatePair } from "../shared/utils";
 import {
   DuplicateStore,
   Logger,
@@ -824,6 +824,103 @@ describe("DuplicateStore", () => {
 
     vecStore.dispose();
     notes.dispose();
+  });
+
+  it("batch-dismisses multiple pairs in a single commit and classifies relationship categories", async () => {
+    const dupStore = new DuplicateStore(tmpDir, { getThreshold: () => 0.78 });
+    await dupStore.replaceAllPairs([
+      { nodeIdA: "a", nodeIdB: "b", type: "domain", similarity: 0.95 },
+      { nodeIdA: "c", nodeIdB: "d", type: "theory", similarity: 0.91 },
+      { nodeIdA: "e", nodeIdB: "f", type: "domain", similarity: 0.84 },
+    ]);
+    const ab = canonicalPairId("a", "b").id;
+    const cd = canonicalPairId("c", "d").id;
+    const ef = canonicalPairId("e", "f").id;
+
+    expect(await dupStore.dismissPairs([ab, cd, "missing"])).toEqual({ ok: true, value: 2 });
+    expect(await dupStore.dismissPairs([ab])).toEqual({ ok: true, value: 0 });
+    expect(dupStore.getPendingPairs().map((p) => p.id)).toEqual([ef]);
+
+    expect(classifyDuplicatePair({
+      nameA: "形式语言与自动机理论 (Formal Languages and Automata Theory)",
+      nameB: "自动机与形式语言理论 (Automata and Formal Language Theory)",
+      parentsA: ["[[理论计算机科学]]"],
+      parentsB: ["[[理论计算机科学]]"],
+      similarity: 0.9551,
+    })).toMatchObject({ category: "likely-duplicate", lexicalDuplicate: true });
+
+    expect(classifyDuplicatePair({
+      nameA: "巴丁表面态模型 (Bardeen Surface-State Model)",
+      nameB: "巴丁表面态理论 (Bardeen Surface-State Theory)",
+      parentsA: ["[[接触电阻]]"],
+      parentsB: ["[[费米能级钉扎]]"],
+      similarity: 0.9549,
+    })).toMatchObject({ category: "likely-duplicate", lexicalDuplicate: true });
+
+    expect(classifyDuplicatePair({
+      nameA: "基础数学 (Pure Mathematics)",
+      nameB: "纯粹数学 (Pure Mathematics)",
+      parentsA: ["[[数学]]"],
+      parentsB: ["[[数学]]"],
+      similarity: 0.8934,
+    })).toMatchObject({ category: "likely-duplicate", lexicalDuplicate: true });
+
+    expect(classifyDuplicatePair({
+      nameA: "Cahn 共格调幅分解理论",
+      nameB: "共格调幅分解理论 (Theory of Coherent Spinodal Decomposition)",
+      parentsA: ["[[调幅分解]]"],
+      parentsB: ["[[卡恩–希利亚德理论]]"],
+      similarity: 0.9455,
+    })).toMatchObject({ category: "likely-duplicate", lexicalDuplicate: true });
+
+    expect(classifyDuplicatePair({
+      nameA: "弗勒利希高能判据 (Fröhlich High-Energy Criterion)",
+      nameB: "冯·希佩尔低能判据 (von Hippel Low-Energy Criterion)",
+      parentsA: ["[[介质击穿]]"],
+      parentsB: ["[[介质击穿]]"],
+      similarity: 0.9216,
+    })).toMatchObject({ category: "same-parent", lexicalDuplicate: false });
+
+    expect(classifyDuplicatePair({
+      nameA: "单弯结模型 (Single-Kink Model)",
+      nameB: "双弯结模型 (Double-Kink Model)",
+      parentsA: ["[[Matthews–Blakeslee 力平衡理论]]"],
+      parentsB: ["[[Matthews–Blakeslee 力平衡理论]]"],
+      similarity: 0.9035,
+    })).toMatchObject({ category: "same-parent", lexicalDuplicate: false });
+
+    expect(classifyDuplicatePair({
+      nameA: "薄膜电子输运 (Electronic Transport in Thin Films)",
+      nameB: "薄膜热输运 (Thermal Transport in Thin Films)",
+      parentsA: ["[[薄膜物理学]]"],
+      parentsB: ["[[薄膜物理学]]"],
+      similarity: 0.8363,
+    })).toMatchObject({ category: "same-parent", lexicalDuplicate: false });
+
+    expect(classifyDuplicatePair({
+      nameA: "软物质物理学 (Soft Matter Physics)",
+      nameB: "软物质化学 (Soft Matter Chemistry)",
+      parentsA: ["[[凝聚态物理学]]"],
+      parentsB: ["[[材料化学]]"],
+      similarity: 0.8441,
+    })).toMatchObject({ category: "cross-branch", lexicalDuplicate: false });
+
+    expect(classifyDuplicatePair({
+      nameA: "介电材料 (Dielectric Materials)",
+      nameB: "电介质物理学 (Dielectric Physics)",
+      parentsA: ["[[电子材料]]"],
+      parentsB: ["[[固体物理学]]"],
+      similarity: 0.9018,
+    })).toMatchObject({ category: "likely-duplicate", lexicalDuplicate: false });
+
+    expect(classifyDuplicatePair({
+      nameA: "任意概念A (Alpha)",
+      nameB: "任意概念B (Beta)",
+      parentsA: ["[[父A]]"],
+      parentsB: ["[[父A]]"],
+      similarity: 0.80,
+      hasDraft: true,
+    })).toMatchObject({ category: "likely-duplicate" });
   });
 });
 

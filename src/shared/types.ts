@@ -702,6 +702,7 @@ export interface IDuplicateStore {
   refreshForNode(uid: string, type: CRType, matches: Array<{ uid: string; similarity: number }>): Promise<Result<void>>;
   replaceAllPairs?(matches: Array<{ nodeIdA: string; nodeIdB: string; type: CRType; similarity: number }>): Promise<Result<void>>;
   dismissPair(pairId: string): Promise<Result<void>>;
+  dismissPairs?(pairIds: readonly string[]): Promise<Result<number>>;
   removePairsByNodeId(nodeId: string): Promise<Result<number>>;
   subscribe(listener: () => void): () => void;
 }

@@ -7,7 +7,7 @@
 import { Notice, Plugin, TFile } from "obsidian";
 import { PluginRuntime, runBackupAndReset } from "./src/runtime";
 import type { QueueSnapshot } from "./src/shared/types";
-import { err } from "./src/shared/utils";
+import { err, ok } from "./src/shared/utils";
 import { SettingsStore } from "./src/storage";
 import {
   CRSettingsTab,
@@ -279,6 +279,7 @@ export default class CognitiveRazorPlugin extends Plugin {
         return () => { this.dupListeners.delete(listener); };
       },
       dismissDuplicate: async (pairId) => (await asyncPort()).dismissDuplicate(pairId),
+      dismissDuplicates: async (pairIds) => (await asyncPort()).dismissDuplicates?.(pairIds) ?? ok(0),
       previewMergeImpact: async (pairId, canonicalNodeId) => (await asyncPort()).previewMergeImpact(pairId, canonicalNodeId),
       startMergeDraft: async (pairId, canonicalNodeId) => (await asyncPort()).startMergeDraft(pairId, canonicalNodeId),
       getMergeDraft: (pairId) => syncPort()?.getMergeDraft(pairId) ?? { state: "idle" },

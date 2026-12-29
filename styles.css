@@ -404,14 +404,30 @@ button.cr-type-chip.is-selected:not(.clickable-icon) {
 
 .cr-expand-row {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
+  flex-direction: column;
+  gap: 4px;
   padding: 5px 6px;
   border-radius: var(--radius-s);
   font-size: var(--font-ui-smaller);
   line-height: 1.4;
-  cursor: pointer;
   transition: background-color 120ms ease;
+}
+
+.cr-expand-row__main {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.cr-expand-row.is-exists .cr-expand-row__main {
+  cursor: default;
+}
+
+.cr-expand-en-input {
+  width: 100%;
+  font-size: var(--font-ui-smaller);
+  padding: 2px 6px;
 }
 
 .cr-expand-row:hover {
@@ -652,6 +668,60 @@ button.cr-verify-issue__title:not(.clickable-icon):hover {
 }
 
 /* 相似笔记与恢复记录 */
+.cr-dup-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+}
+
+.cr-dup-subbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.cr-dup-type-select {
+  font-size: var(--font-ui-smaller);
+  padding: 2px 6px;
+  height: auto;
+}
+
+.cr-dup-card__entry {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+}
+
+.cr-dup-card__link {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  text-align: left;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.cr-dup-card__link:hover {
+  color: var(--text-accent);
+  text-decoration: underline;
+}
+
+.cr-dup-card__parent {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.cr-badge--warn {
+  color: var(--text-warning);
+  border-color: color-mix(in srgb, var(--text-warning) 45%, var(--background-modifier-border));
+}
+
 .cr-dup-list,
 .cr-recovery-list {
   display: flex;
