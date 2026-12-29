@@ -690,31 +690,49 @@ button.cr-verify-issue__title:not(.clickable-icon):hover {
 }
 
 .cr-dup-card__entry {
+  width: 100%;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 1px;
+  gap: 2px;
 }
 
-.cr-dup-card__link {
+/* 压过 Obsidian 默认 button:not(.clickable-icon) 的灰底、边框、固定高度与单行不换行。 */
+button.cr-dup-card__link:not(.clickable-icon) {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  justify-content: flex-start;
+  text-align: left;
   border: none;
+  border-radius: 0;
+  box-shadow: none;
   background: transparent;
   padding: 0;
+  margin: 0;
+  height: auto;
+  min-height: 0;
+  font-weight: 500;
+  line-height: 1.4;
   color: var(--text-normal);
   font-size: var(--font-ui-small);
-  text-align: left;
+  white-space: normal;
+  word-break: break-word;
   cursor: pointer;
-  box-shadow: none;
 }
 
-.cr-dup-card__link:hover {
+button.cr-dup-card__link:not(.clickable-icon):hover {
+  background: transparent;
   color: var(--text-accent);
   text-decoration: underline;
 }
 
 .cr-dup-card__parent {
   font-size: 11px;
+  line-height: 1.35;
   color: var(--text-muted);
+  word-break: break-word;
 }
 
 .cr-badge--warn {
@@ -730,14 +748,14 @@ button.cr-verify-issue__title:not(.clickable-icon):hover {
 }
 
 .cr-dup-card {
-  padding: 6px 8px;
+  padding: 8px 10px;
   border-radius: var(--radius-s);
   background: var(--background-secondary);
   border: 1px solid var(--background-modifier-border);
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
 }
 
 .cr-dup-card.is-recovery {
@@ -745,8 +763,11 @@ button.cr-verify-issue__title:not(.clickable-icon):hover {
 }
 
 .cr-dup-card__names {
-  flex: 1 1 180px;
+  width: 100%;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   line-height: 1.4;
   word-break: break-word;
 }
@@ -757,11 +778,15 @@ button.cr-verify-issue__title:not(.clickable-icon):hover {
 }
 
 .cr-dup-card__actions {
-  flex: 0 0 auto;
+  width: 100%;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
-  margin-left: auto;
+  margin-left: 0;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--background-modifier-border) 60%, transparent);
 }
 
 /* ==========================================================================
