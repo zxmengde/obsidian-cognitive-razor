@@ -625,7 +625,11 @@ function renderProjectedItems(
       return items.map((item) => `- ${String(item.role ?? "")}：${String(item.entity ?? "")}`).join("\n");
     case "causal_chain":
       return items
-        .map((item) => `### 步骤 ${String(item.step ?? "")}：${String(item.interaction ?? "")}\n- ${String(item.description ?? "")}`)
+        // interaction 常是整句的反馈、时滞说明，放进标题会撑成大段标题。
+        .map((item) => {
+          const notes = [item.description, item.interaction].map((v) => String(v ?? "").trim()).filter(Boolean);
+          return [`### 步骤 ${String(item.step ?? "")}`, ...notes.map((note) => `- ${note}`)].join("\n");
+        })
         .join("\n\n");
     case "modulation":
       return items

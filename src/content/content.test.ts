@@ -452,6 +452,24 @@ describe("Renderer, LaTeX repair & positioned citations", () => {
   });
 });
 
+describe("Causal chain rendering", () => {
+  it("keeps step headings short and puts interaction notes in the body", () => {
+    const md = renderNoteMarkdown({
+      type: "mechanism",
+      name: "弯曲 (Bowing)",
+      fields: {
+        causal_chain: [
+          { step: 1, description: "失配应力作用于位错。", interaction: "滑移面平行于界面时链条中断。" },
+          { step: 2, description: "位错弓出。", interaction: "" },
+        ],
+      },
+    });
+    expect(md).toContain("### 步骤 1\n- 失配应力作用于位错。\n- 滑移面平行于界面时链条中断。");
+    expect(md).toContain("### 步骤 2\n- 位错弓出。");
+    expect(md).not.toMatch(/步骤 2\n- 位错弓出。\n- /);
+  });
+});
+
 describe("Verify issues parser & atomic toggle", () => {
   it("parses expanded and collapsed reports, locates quotes/headings, falls back to report line", () => {
     const expanded = [
