@@ -44,6 +44,8 @@ import {
   computeCardsTargetPath,
   resolveCardsTaskConfig,
 } from "./index";
+import { hasCompletedWriteStage } from "./create-expand";
+import { ensureMergedHeading } from "./merge";
 import type { PatchPort, PromptBuilderPort, RendererPort, SchemaValidatorPort } from "./index";
 import { renderStructuredFields } from "../content/renderer";
 
@@ -1827,7 +1829,7 @@ describe("tasks retried after a restart", () => {
     expect(buildCards).toHaveBeenCalledWith({ title: "功 (Work)", type: "entity", body: "功的正文" });
     expect(buildMerge.mock.calls[0][0]).toMatchObject({ canonical: { nodeId: "c1" }, redundant: { nodeId: "r1" } });
     const draft = await engine.loadMergeDraft("pair-1");
-    expect(draft.ok && draft.value?.body).toBe("合并正文");
+    expect(draft.ok && draft.value?.body).toBe("# 主概念\n\n合并正文");
     await queue.dispose();
   });
 });
@@ -2059,5 +2061,197 @@ describe("concept identity and hierarchy", () => {
       resolveExisting: () => ({ path: `${ISSUE_DIR}/心身问题 (Mind-Body Problem).md`, name: "心身问题 (Mind-Body Problem)" }),
     });
     expect(rendered).toContain(`[[${ISSUE_DIR}/心身问题 (Mind-Body Problem)|心身问题 (Mind-Body Problem)]]`);
+  });
+});
+
+function noteRaw(cruid: string, name: string, body: string, extra: Partial<CRFrontmatter> = {}): string {
+  return serializeFrontmatter({
+    cruid, type: "entity", name, status: "draft", created: "2026-01-01 00:00:00", updated: "2026-01-01 00:00:00",
+    aliases: [], tags: [], parents: [], ...extra,
+  }, body);
+}
+
+describe("write resume, verify repair, merge invariants and link repair", () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), "cr-harden-"));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  const completeCore = "# 熵 (Entropy)\n\n## 定义\n内容\n\n## 分类体系\n- 属\n\n## 核心属性\n- 广延量\n";
+
+  function setup(chat?: (req: ChatRequest) => Promise<Result<ChatResponse>>, pairs: DuplicatePair[] = []) {
+    const settingsStore = makeSettingsStore({ enableSemanticIndexing: false });
+    const vault = createMemoryVault();
+    const queue = new TaskQueue({ pluginDir: tmpDir, settingsStore, logger: makeLogger() });
+    const deps = {
+      app: vault.app,
+      settingsStore,
+      notesStore: vault.notesStore,
+      vectorStore: createMemoryVectorStore(),
+      duplicateStore: createMemoryDuplicateStore(pairs),
+      llm: createMockLlm(settingsStore, { chat }),
+      queue,
+      ...createMockPorts(),
+      logger: makeLogger(),
+    };
+    return { vault, queue, deps };
+  }
+
+  it("detects completed write stages without mistaking a seed stub", () => {
+    expect(hasCompletedWriteStage("## 定义\n内容", "entity", "core")).toBe(false);
+    expect(hasCompletedWriteStage(completeCore, "entity", "core")).toBe(true);
+    expect(hasCompletedWriteStage(completeCore, "entity", "synthesis")).toBe(false);
+    expect(hasCompletedWriteStage("```md\n## 因果链条\nx\n```", "mechanism", "process")).toBe(false);
+    expect(hasCompletedWriteStage("## 因果链条\n\n## 调控因素\nx", "mechanism", "process")).toBe(false);
+    expect(hasCompletedWriteStage("## 因果链条\n\n# 新标题\nx", "mechanism", "process")).toBe(false);
+    expect(hasCompletedWriteStage("```md\n```not-closing\n## 因果链条\nx\n```", "mechanism", "process")).toBe(false);
+    expect(hasCompletedWriteStage(completeCore, "entity", "process")).toBe(false);
+  });
+
+  it("resumes a seed note from the first incomplete stage", async () => {
+    const labels: string[] = [];
+    const { vault, queue, deps } = setup(async (req) => {
+      labels.push(req.requestLabel ?? "");
+      return ok({ content: req.requestLabel === "tag" ? "{}" : JSON.stringify({ text: "综合" }) });
+    });
+    const file = vault.setFile("C-知识库/4-实体/熵 (Entropy).md", noteRaw("s1", "熵 (Entropy)", completeCore, { status: "seed" }));
+    const workflow = new CreateExpandWorkflow(deps);
+    const vaultContextSpy = vi.spyOn(workflow as unknown as { buildVaultContext: () => Promise<unknown> }, "buildVaultContext");
+
+    await queue.enqueue({ workflowId: "w", nodeId: "s1", stageId: "core", noteTitle: "熵 (Entropy)", filePath: file.path, conceptType: "entity" });
+    await queue.drain();
+
+    expect(labels).toContain("entity:synthesis");
+    expect(labels).not.toContain("entity:core");
+    expect(vaultContextSpy).not.toHaveBeenCalled();
+    const read = await vault.notesStore.readNote(file);
+    expect(read.ok && read.value.frontmatter.status).toBe("draft");
+    await queue.dispose();
+  });
+
+  it("repairs verify reports after inserting positioned citations", async () => {
+    const content = "### 结论\\n\\n主张成立。行内 $$E=mc^2$$ 公式";
+    const { vault, queue, deps } = setup(async () => ok({
+      content,
+      citations: [{ url: "https://example.com/a", title: "A", startIndex: 0, endIndex: content.indexOf("。") + 1 }],
+    }));
+    const file = vault.setFile("C-知识库/4-实体/核查.md", noteRaw("v1", "核查", "正文"));
+    new VerifyCardsWorkflow(deps);
+
+    await queue.enqueue({ workflowId: "w", nodeId: "v1", stageId: "verify", noteTitle: "核查", filePath: file.path, conceptType: "entity" });
+    await queue.drain();
+
+    const raw = vault.contents.get(file.path) ?? "";
+    expect(raw).toContain("### 结论\n\n主张成立。 [A](https://example.com/a)行内 \n$$\nE=mc^2\n$$\n 公式");
+    expect(raw).not.toContain("\\n");
+    await queue.dispose();
+  });
+
+  it("normalizes the merged H1 heading", () => {
+    expect(ensureMergedHeading("```markdown\n# 旧名\\n\\n正文\n```", "新名")).toBe("# 新名\n\n正文");
+    expect(ensureMergedHeading("# 旧名\r\n\r\n正文", "新名")).toBe("# 新名\r\n\r\n正文");
+    expect(ensureMergedHeading("\n\n## 定义\n内容\n", "新名")).toBe("# 新名\n\n## 定义\n内容");
+    expect(ensureMergedHeading("", "新名")).toBe("# 新名");
+  });
+
+  it.each([
+    ["evergreen", "draft"],
+    ["seed", "seed"],
+  ] as const)("writes a %s canonical note as %s with deduplicated metadata", async (before, after) => {
+    const { vault, queue, deps } = setup(undefined, [
+      { id: "p", nodeIdA: "c", nodeIdB: "r", type: "entity", similarity: 0.9, status: "pending" },
+    ]);
+    const canonicalRaw = noteRaw("c", "主概念", "主内容", { status: before });
+    const redundantRaw = noteRaw("r", "旧概念", "旧内容");
+    vault.setFile("C-知识库/4-实体/主概念.md", canonicalRaw);
+    vault.setFile("C-知识库/4-实体/旧概念.md", redundantRaw);
+    const engine = new DuplicateMergeEngine({
+      ...deps,
+      pluginDir: tmpDir,
+      canReindex: () => ok(undefined),
+      reindexNote: async () => ok({ indexed: true }),
+    });
+
+    const confirmed = await engine.confirmMerge({
+      pairId: "p", canonicalNodeId: "c", redundantNodeId: "r",
+      canonicalContentHash: sha256Hex(canonicalRaw), redundantContentHash: sha256Hex(redundantRaw),
+      body: "# 旧概念\n\n合并正文", name: "主概念",
+      aliases: ["Nagelian reduction", "Nagelian Reduction"], tags: ["#Ernest_Nagel", "Ernest-Nagel"],
+      parents: [], sourceUids: ["r"], conflicts: [],
+    });
+
+    expect(confirmed.ok).toBe(true);
+    const raw = vault.contents.get("C-知识库/4-实体/主概念.md") ?? "";
+    const parsed = parseSimpleFrontmatter(raw);
+    expect(parsed?.frontmatter.status).toBe(after);
+    expect(parsed?.frontmatter.aliases).toEqual(["Nagelian reduction"]);
+    expect(parsed?.frontmatter.tags).toEqual(["Ernest_Nagel"]);
+    expect(parsed?.body.trim()).toBe("# 主概念\n\n合并正文");
+    await queue.dispose();
+  });
+
+  it("repoints punctuation-variant unresolved links only in knowledge notes", async () => {
+    const { vault, queue, deps } = setup(async () => ok({ content: "{}" }));
+    const variant = "费米能级钉扎 (Fermi Level Pinning)";
+    const body = [
+      `[[${variant}]] [[${variant}|自定义]] [[C-知识库/4-实体/${variant}|${variant}]]`,
+      `[[${variant}.md]] [[ ${variant} ]] [[${variant}#定义]] [[${variant}#定义|自定锚点]]`,
+      `![[${variant}]] \`[[${variant}]]\``,
+      "```",
+      `[[${variant}]]`,
+      "```",
+      `[[其他目录/${variant}]]`,
+    ].join("\n");
+    const unresolved = { [variant]: 7, [`C-知识库/4-实体/${variant}`]: 1, [`其他目录/${variant}`]: 1 };
+    const refRaw = [
+      "---",
+      "cruid: ref",
+      "type: entity",
+      "name: 引用",
+      "status: draft",
+      "created: 2026-01-01 00:00:00",
+      "updated: 2026-01-01 00:00:00",
+      "aliases: [\"含`反引号\"]",
+      "tags: []",
+      "parents:",
+      `  - "[[${variant}]]"`,
+      "---",
+      "",
+      body,
+    ].join("\n");
+    vault.setFile("C-知识库/4-实体/引用.md", refRaw);
+    const userRaw = `[[${variant}]]`;
+    vault.setFile("日记.md", userRaw);
+    (vault.app.metadataCache as unknown as { unresolvedLinks: unknown }).unresolvedLinks = {
+      "C-知识库/4-实体/引用.md": unresolved,
+      "日记.md": unresolved,
+    };
+    const workflow = new CreateExpandWorkflow(deps);
+
+    const created = await workflow.confirmCreate({
+      type: "entity",
+      name: { chinese: "费米能级钉扎", english: "Fermi-Level Pinning" },
+      coreDefinition: "",
+      source: "define",
+      parents: [],
+    });
+    expect(created.ok).toBe(true);
+    const next = vault.contents.get("C-知识库/4-实体/引用.md") ?? "";
+    const name = "费米能级钉扎 (Fermi-Level Pinning)";
+    const target = `C-知识库/4-实体/${name}`;
+    expect(next).toContain(`  - "[[${name}]]"`);
+    expect(next).toContain(`[[${target}|${name}]] [[${target}|自定义]] [[${target}|${name}]]`);
+    expect(next).toContain(`[[${target}|${name}]] [[${target}|${name}]] [[${target}#定义]] [[${target}#定义|自定锚点]]`);
+    expect(next).toContain(`![[${variant}]] \`[[${variant}]]\``);
+    expect(next).toContain(`\`\`\`\n[[${variant}]]\n\`\`\``);
+    expect(next).toContain(`[[其他目录/${variant}]]`);
+    expect(vault.contents.get("日记.md")).toBe(userRaw);
+    await queue.drain();
+    await queue.dispose();
   });
 });

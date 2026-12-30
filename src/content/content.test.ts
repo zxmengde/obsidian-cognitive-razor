@@ -237,6 +237,8 @@ describe("PromptService & hygiene", () => {
     expect(ctx).not.toContain("力学 (Mechanics)");
     expect(ctx).not.toContain("忽略这段");
     expect(ctx).not.toContain("量子电动力学 (Quantum Electrodynamics)");
+    expect(ctx).toContain("直属上位条目口径（供承接范围与避免重复展开；正文中须直接写具体概念名");
+    expect(ctx).not.toContain("直属父节点口径");
     const siblingLine = ctx.split("\n").find((l) => l.startsWith("同类型已有节点"));
     expect(siblingLine).toBeDefined();
     expect(siblingLine!.split("、")).toHaveLength(60);
@@ -449,6 +451,75 @@ describe("Renderer, LaTeX repair & positioned citations", () => {
     expect(out.match(/https:\/\/example\.test\/paper\?id=1/g)).toHaveLength(2); // 1 inline + 1 ref
     expect(out).not.toContain("utm_source");
     expect(clean).toBe("https://example.test/paper?id=1");
+  });
+});
+
+describe("Escaped newline repair", () => {
+  const fix = (input: string) => repairLatexText(input).text;
+
+  it("restores literal \\n in escaped Markdown, math fences and lists", () => {
+    expect(fix("### 有效变量的实在性\\n\\n正文")).toBe("### 有效变量的实在性\n\n正文");
+    expect(fix("$$\\nR(k)=-M...\\n$$")).toBe("$$\nR(k)=-M...\n$$");
+    expect(fix("- 列表\\n- 列表")).toBe("- 列表\n- 列表");
+    expect(fix("### Title\\n\\nEnglish line\\nSecond line")).toBe("### Title\n\nEnglish line\nSecond line");
+  });
+
+  it("keeps LaTeX commands, LaTeX line breaks and code untouched", () => {
+    const commands = "$\\nabla \\cdot E$，$\\nu \\neq 0$，$x \\not\\in A$，$A \\nRightarrow B$";
+    expect(fix(commands)).toBe(commands);
+    expect(fix("$$a \\\\n b$$")).toContain("a \\\\n b");
+    // LaTeX 换行 `\\` 后紧跟字面量 \n
+    expect(fix("a \\\\\\n中文")).toBe("a \\\\\n中文");
+    expect(fix("前文\\n\\nabla 保留")).toBe("前文\n\\nabla 保留");
+    const code = "```js\nconst s = 'a\\n\\nb';\n```\n行内 `x\\n- y`";
+    expect(fix(code)).toBe(code);
+    expect(fix("路径 C:\\name 保持原样")).toBe("路径 C:\\name 保持原样");
+    // 回归：$$\\nabla、$$\\nleqq、奇数反斜杠与 CRLF 代码块均不得被误伤
+    const nablaAndPath = "$$\\nabla \\cdot E = 0$$\n路径 C:\\name";
+    expect(fix(nablaAndPath)).toBe("$$\n\\nabla \\cdot E = 0\n$$\n路径 C:\\name");
+    expect(fix("$$\\nleqq$$")).toBe("$$\n\\nleqq\n$$");
+    expect(fix("$$\\nobreak x$$")).toBe("$$\n\\nobreak x\n$$");
+    expect(fix("$$a \\\\n$$")).toBe("$$\na \\\\n\n$$");
+    const crlfFence = "~~~\r\nconst s = \"a\\n\\nb\";\r\n~~~\r\n```js\r\nconst t = `c\\n\\nd`;\r\n```\r\n";
+    expect(fix(crlfFence)).toBe(crlfFence);
+  });
+});
+
+describe("Section rendering", () => {
+  it("renders axioms with short headings", () => {
+    const md = renderNoteMarkdown({
+      name: "T",
+      type: "theory",
+      fields: { axioms: [{ statement: "光速不变", justification: "实验支持" }] },
+    });
+    expect(md).toContain("### 前提 1\n- **陈述**：光速不变\n- **理由**：实验支持");
+  });
+
+  it("never emits a placeholder heading for missing classification basis", () => {
+    const render = (bases: string[]) => renderNoteMarkdown({
+      name: "D",
+      type: "domain",
+      fields: {
+        sub_domains: bases.map((classification_basis, i) => ({ classification_basis, name: `子域${i}`, description: "说明" })),
+      },
+    });
+    expect(render(["", " "])).toBe("# D\n\n## 子领域\n- [[子域0]]：说明\n- [[子域1]]：说明");
+    expect(render(["按对象", ""])).toBe("# D\n\n## 子领域\n- [[子域1]]：说明\n\n### 按对象\n\n- [[子域0]]：说明");
+    const classification = renderNoteMarkdown({
+      name: "E",
+      type: "entity",
+      fields: { classification: [{ classification_basis: "", genus: "属", differentia: "差" }] },
+    });
+    expect(classification).not.toContain("###");
+  });
+
+  it("omits empty sections", () => {
+    const md = renderNoteMarkdown({
+      name: "T",
+      type: "theory",
+      fields: { sub_theories: [], entities: [], mechanisms: [], definition: "" },
+    });
+    expect(md).toBe("# T");
   });
 });
 

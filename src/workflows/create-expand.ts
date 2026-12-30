@@ -44,17 +44,19 @@ import {
   formatConceptName,
   generateUuid,
   isResidualDomainBucket,
+  normalizeAliases,
+  normalizeTags,
   ok,
   parseConceptName,
   sanitizeFileName,
   sanitizeStructuredValue,
   sha256Hex,
   stripVerifyReport,
-  uniqueStrings,
 } from "../shared/utils";
+import { markdownCodeMask } from "../content/renderer";
 import type { ExistingNoteResolver } from "../content/renderer";
 import { createAncestorLookup, dropAncestorParents } from "../storage/duplicates";
-import { repointLink } from "./merge";
+import { repointLink, rewriteFrontmatterParents } from "./merge";
 import type { TaskExecutionContext, TaskQueue } from "./queue";
 
 // ============================================================================
@@ -207,6 +209,58 @@ function extractRawFrontmatterBlock(raw: string): string {
 function defaultStripForEmbedding(raw: string): string {
   const withoutFm = raw.replace(FRONTMATTER_REGEX, "");
   return stripVerifyReport(withoutFm).trim();
+}
+
+/** 各写作阶段视为完成所需的二级标题：all 须全部非空，any 至少一个非空。 */
+const WRITE_STAGE_COMPLETION: Readonly<Record<string, { all?: readonly string[]; any?: readonly string[] }>> = {
+  "domain:core": { all: ["定义", "核心问题", "方法论"] },
+  "domain:narrative": { all: ["历史脉络", "整体理解"] },
+  "domain:structure": { any: ["子领域", "核心议题"] },
+  "issue:core": { all: ["定义", "核心张力", "重要性", "认识障碍", "反直觉点"] },
+  "issue:narrative": { all: ["历史脉络", "整体理解"] },
+  "issue:structure": { any: ["子议题", "各方视角", "相关理论"] },
+  "theory:core": { all: ["定义", "逻辑结构"], any: ["前提", "核心预言", "局限性"] },
+  "theory:narrative": { all: ["历史脉络", "整体理解"] },
+  "theory:structure": { any: ["子理论", "核心实体", "核心机制"] },
+  "entity:core": { all: ["定义", "分类体系", "核心属性"] },
+  "entity:synthesis": { all: ["整体理解"], any: ["组成结构", "典型例子", "反例与边界"] },
+  "mechanism:core": { all: ["定义", "触发条件", "作用对象"] },
+  "mechanism:process": { all: ["因果链条"] },
+  "mechanism:synthesis": { all: ["整体理解"] },
+};
+
+/** 判断正文中某写作阶段是否已落盘，用于中断后续写时不重复消耗配额。 */
+export function hasCompletedWriteStage(body: string, type: CRType, stageId: WriteTaskStageId): boolean {
+  const rule = WRITE_STAGE_COMPLETION[`${type}:${stageId}`];
+  if (!rule) return false;
+
+  const filled = new Set<string>();
+  let heading: string | undefined;
+  let fence: string | undefined;
+  for (const line of stripVerifyReport(body).split(/\r?\n/)) {
+    const markerMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    const marker = markerMatch?.[1];
+    if (fence) {
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length && !line.slice(markerMatch![0].length).trim()) {
+        fence = undefined;
+      }
+    } else if (marker) {
+      fence = marker;
+    } else {
+      if (/^#[ \t]+/.test(line)) {
+        heading = undefined;
+        continue;
+      }
+      const match = /^##[ \t]+(.+?)[ \t]*$/.exec(line);
+      if (match) {
+        heading = match[1];
+        continue;
+      }
+    }
+    if (heading && line.trim()) filled.add(heading);
+  }
+
+  return (rule.all ?? []).every((h) => filled.has(h)) && (!rule.any || rule.any.some((h) => filled.has(h)));
 }
 
 function extractSectionText(body: string, headings: string[]): string | undefined {
@@ -378,6 +432,7 @@ export class CreateExpandWorkflow {
     if (!created.ok) return created;
 
     const { file, frontmatter } = created.value;
+    await this.repairMatchingUnresolvedLinks(file, frontmatter.name);
     const workflowId = `create-${generateUuid()}`;
     const enqueued = await this.deps.queue.enqueue({
       workflowId,
@@ -400,6 +455,109 @@ export class CreateExpandWorkflow {
       workflowId,
       writeTaskId: enqueued.value,
     });
+  }
+
+  /**
+   * 新建种子笔记后，把知识笔记中仅标点/横线/空白写法不同的未解析双链指向它。
+   * 尽力而为：任何失败只记日志，不影响创建。
+   */
+  private async repairMatchingUnresolvedLinks(createdFile: TFile, canonicalName: string): Promise<void> {
+    try {
+      const unresolved = this.deps.app.metadataCache?.unresolvedLinks;
+      if (!unresolved) return;
+      const target = parseConceptName(canonicalName);
+      const targetZh = conceptNameKey(target.chinese);
+      const targetEn = conceptNameKey(target.english);
+      // 只修双语名称都对得上的链接，单语匹配误改风险高。
+      if (!targetZh || !targetEn) return;
+      const createdPath = createdFile.path.replace(/\.md$/i, "");
+      // 含这些字符时无法写成双链。
+      if (/[[\]#^|]/.test(`${createdPath}${canonicalName}`)) return;
+      const slash = createdPath.lastIndexOf("/");
+      const createdDir = slash < 0 ? "" : createdPath.slice(0, slash);
+      const createdBase = createdPath.slice(slash + 1).toLowerCase();
+
+      const matches = (rawTarget: string): boolean => {
+        const normalized = rawTarget.trim().replace(/\.md$/i, "");
+        // 与新文件名一致的链接 Obsidian 本身即可解析。
+        if (normalized === createdPath || normalized.toLowerCase() === createdBase) return false;
+        const cut = normalized.lastIndexOf("/");
+        if (cut >= 0 && normalized.slice(0, cut) !== createdDir) return false;
+        const candidate = parseConceptName(normalized.slice(cut + 1));
+        return conceptNameKey(candidate.chinese) === targetZh && conceptNameKey(candidate.english) === targetEn;
+      };
+
+      for (const sourcePath of Object.keys(unresolved)) {
+        // 只改插件索引内的知识笔记，绝不触碰用户的其他笔记。
+        if (sourcePath === createdFile.path || !this.deps.notesStore.getCruidByPath(sourcePath)) continue;
+        const targets = new Set(
+          Object.keys(unresolved[sourcePath] ?? {})
+            .filter(matches)
+            .map((k) => k.trim().replace(/\.md$/i, "")),
+        );
+        if (targets.size === 0) continue;
+        const source = this.getTFileByPath(sourcePath);
+        if (!source) continue;
+
+        const release = await this.deps.queue.acquireFileLock(source.path);
+        try {
+          const read = await this.deps.notesStore.readNote(source);
+          if (!read.ok) continue;
+          const original = read.value.raw;
+          const header = extractRawFrontmatterBlock(original);
+          const body = original.slice(header.length);
+
+          // frontmatter parents 走 YAML 感知改写，保持 `[[basename]]` 形态且避免破坏引号或跨节遮蔽。
+          const nextHeader = header
+            ? rewriteFrontmatterParents(header, (val) => {
+                const m = /^\[\[([^\]|\n]+)(?:\|[^\]\n]*)?\]\]$/.exec(val.trim());
+                if (!m) return { value: val, changed: false };
+                const hashIdx = m[1].indexOf("#");
+                const rawPath = hashIdx < 0 ? m[1] : m[1].slice(0, hashIdx);
+                const normPath = rawPath.trim().replace(/\.md$/i, "");
+                if (!targets.has(normPath)) return { value: val, changed: false };
+                return { value: `[[${createdFile.basename}]]`, changed: true };
+              }).header
+            : header;
+
+          const mask = markdownCodeMask(body);
+          const nextBody = body.replace(
+            /(?<![!\\])\[\[([^\]|\n]+)(?:\|([^\]\n]*))?\]\]/g,
+            (full, linkTarget: string, label: string | undefined, offset: number) => {
+              if (mask[offset]) return full;
+              const hashIdx = linkTarget.indexOf("#");
+              const rawPath = hashIdx < 0 ? linkTarget : linkTarget.slice(0, hashIdx);
+              const subpath = hashIdx < 0 ? "" : linkTarget.slice(hashIdx);
+              const normPath = rawPath.trim().replace(/\.md$/i, "");
+              if (!targets.has(normPath)) return full;
+              const oldBase = normPath.split("/").pop() ?? "";
+              if (label === undefined && subpath) {
+                return `[[${createdPath}${subpath}]]`;
+              }
+              const followsName =
+                label === undefined || label.trim() === oldBase || conceptNameKey(label) === conceptNameKey(oldBase);
+              return `[[${createdPath}${subpath}|${followsName ? canonicalName : label}]]`;
+            },
+          );
+          const next = `${nextHeader}${nextBody}`;
+          if (next === original) continue;
+          const status = await this.deps.notesStore.replaceIfUnchanged(source.path, original, next);
+          if (status !== "updated") {
+            this.deps.logger.warn("CreateExpandWorkflow", "修复未解析链接时笔记已变化，跳过", {
+              filePath: source.path,
+              status,
+            });
+          }
+        } finally {
+          release();
+        }
+      }
+    } catch (error) {
+      this.deps.logger.warn("CreateExpandWorkflow", "修复未解析链接失败", {
+        filePath: createdFile.path,
+        error: String(error),
+      });
+    }
   }
 
   /**
@@ -435,7 +593,27 @@ export class CreateExpandWorkflow {
       ?? this.getTFileByPath(task.filePath);
     if (!file) return err("E301_FILE_NOT_FOUND", `找不到目标笔记: ${task.filePath}`);
 
-    const vaultContext = await this.buildVaultContext(concept);
+    let currentBody = "";
+    let startIndex = 0;
+    const existing = await this.deps.notesStore.readNote(file);
+    if (existing.ok) {
+      currentBody = existing.value.body;
+      // 仅种子笔记续写：draft 之后的内容可能经过用户修改，重跑应按原流程整段生成。
+      if (existing.value.frontmatter.status === "seed" && currentBody.trim().length > 0) {
+        while (startIndex < stages.length && hasCompletedWriteStage(currentBody, concept.type, stages[startIndex].id as WriteTaskStageId)) {
+          startIndex += 1;
+        }
+      }
+    }
+    if (startIndex > 0) {
+      this.deps.logger.info("CreateExpandWorkflow", "从已完成阶段断点续写", {
+        filePath: file.path,
+        startStage: stages[startIndex]?.id ?? "finalize",
+      });
+    }
+
+    // 库上下文只用于首阶段提示词，续写时不必读盘。
+    const vaultContext = startIndex === 0 ? await this.buildVaultContext(concept) : undefined;
     const continuation: ConversationContinuation = {
       providerId: resolved.value.providerId,
       model: resolved.value.model,
@@ -445,12 +623,8 @@ export class CreateExpandWorkflow {
     };
     const useContinuation = resolved.value.capabilities.responseContinuation === true;
 
-    let currentBody = "";
-    const existing = await this.deps.notesStore.readNote(file);
-    if (existing.ok) currentBody = existing.value.body;
-
     let progressAccumulated = "";
-    for (let i = 0; i < stages.length; i++) {
+    for (let i = startIndex; i < stages.length; i++) {
       if (context.signal.aborted) return err("E207_PROVIDER_ABORTED", "写作任务已取消");
       const stage = stages[i];
       context.updateProgress(`${stage.label}（${i + 1}/${stages.length}）`);
@@ -710,16 +884,16 @@ export class CreateExpandWorkflow {
     );
     if (!validated.ok) return validated;
     const sanitized = sanitizeStructuredValue(validated.value);
-    const nextAliases = uniqueStrings(sanitized.aliases);
-    const nextTags = uniqueStrings(sanitized.tags);
+    const nextAliases = normalizeAliases(sanitized.aliases);
+    const nextTags = normalizeTags(sanitized.tags);
 
     const release = await context.acquireFileLock(file.path);
     try {
       const updated = await this.deps.notesStore.updateFrontmatter(file, (fm) => {
         const curAliases = Array.isArray(fm.aliases) ? fm.aliases.filter((v): v is string => typeof v === "string") : [];
         const curTags = Array.isArray(fm.tags) ? fm.tags.filter((v): v is string => typeof v === "string") : [];
-        fm.aliases = uniqueStrings([...curAliases, ...nextAliases]);
-        fm.tags = uniqueStrings([...curTags, ...nextTags]);
+        fm.aliases = normalizeAliases([...curAliases, ...nextAliases]);
+        fm.tags = normalizeTags([...curTags, ...nextTags]);
         fm.updated = formatCRTimestamp();
       });
       if (!updated.ok) return updated;

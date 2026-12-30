@@ -4,6 +4,7 @@
 
 import { TFile, normalizePath } from "obsidian";
 import type { App } from "obsidian";
+import { repairLatexText } from "../content/renderer";
 import { CR_TYPES, DEFAULT_MODEL_CAPABILITIES } from "../shared/types";
 import type {
   CRFrontmatter,
@@ -303,7 +304,8 @@ export class VerifyCardsWorkflow {
     if (!response.ok) return response;
 
     const cleaned = sanitizeModelOutput(response.value.content).trim();
-    const withCitations = applyPositionedCitations(cleaned, response.value.citations);
+    // 引文偏移量基于模型原文，须先插入引文再修复；反过来会让链接插到错误位置。
+    const withCitations = repairLatexText(applyPositionedCitations(cleaned, response.value.citations)).text;
     const presentation = payload.presentation ?? settings.verifyReportPresentation;
     const reportBlock = makeVerificationReportBlock(withCitations, Date.now(), presentation);
 

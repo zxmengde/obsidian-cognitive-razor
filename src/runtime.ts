@@ -525,7 +525,7 @@ export class PluginRuntime {
             const parts = [p.definition ? `【定义】${p.definition}` : "", p.boundary ? `【边界】${p.boundary}` : ""].filter(Boolean);
             return `- ${p.name}：\n${parts.join("\n")}`;
           });
-          vaultParts.push(`直属父节点口径（请承接范围并避免重复展开）：\n${lines.join("\n")}`);
+          vaultParts.push(`直属上位条目口径（供承接范围与避免重复展开；正文中须直接写具体概念名，禁止写作“父节点/父概念/两个父…”）：\n${lines.join("\n")}`);
         }
         if (ctx.vaultContext?.siblingNames?.length) {
           vaultParts.push(`同类型已有节点（引用时优先沿用既有规范名）：${ctx.vaultContext.siblingNames.join("、")}`);

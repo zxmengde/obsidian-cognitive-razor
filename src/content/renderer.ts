@@ -81,7 +81,7 @@ export function normalizeExternalHttpUrl(value: unknown): string | undefined {
 // LaTeX 修复（严格跳过围栏代码块与行内代码）
 // ============================================================================
 
-const CODE_SEGMENT_RE = /(^|\n)([ \t]*)(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n\2\3[ \t]*(?=\n|$)|(`+)([^\n`]|(?<!`)\n(?!`))*?\4/g;
+const CODE_SEGMENT_RE = /(^|\r?\n)([ \t]*)(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?\r?\n\2\3[ \t]*(?=\r?\n|$)|(`+)([^\n`]|(?<!`)\n(?!`))*?\4/g;
 
 const TAB_LATEX_SUFFIX = "ext(?:bf|it|rm|tt|sf|sc|style|normal)?|heta|imes|au|ilde|o|op|riangle(?:down|left|right)?|an|anh|frac|binom|herefore|iny|ag";
 const CR_LATEX_SUFFIX = "ight(?:arrow|harpoonup|harpoondown|leftharpoons|squigarrow)?|ho|angle|ceil|floor|ef|m|brace|brack|estriction|vert|Vert";
@@ -128,6 +128,48 @@ function repairControlCharEscapes(segment: string): string {
   return last === 0 ? segment : out + segment.slice(last);
 }
 
+// 以 \n 开头的 LaTeX/AMS/KaTeX 命令后缀；命中时说明反斜杠-n 是命令的一部分，不能当换行处理。
+const ESCAPED_NL_LATEX_CMD_RE = /^(?:abla|u|eq|e|ot|otin|exists|i|atural|less|gtr|leq|geq|leqq|geqq|leqslant|geqslant|sim|simeq|approx|cong|equiv|mid|shortmid|parallel|shortparallel|vdash|vDash|Vdash|VDash|models|Models|subset|supset|subseteq|supseteq|subseteqq|supseteqq|sqsubseteq|sqsupseteq|in|leftarrow|rightarrow|leftrightarrow|Leftarrow|Rightarrow|Leftrightarrow|olimits|ormal(?:size|font|color)|onumber|otag|obreak(?:space)?|olinebreak|opagebreak|ew(?:line|command|environment|theorem|page|length|counter)|oindent|eg(?:thin|med|thick)space|eg|earrow|warrow|prec|succ|preceq|succeq|preccurlyeq|succcurlyeq|triangleleft|triangleright|trianglelefteq|trianglerighteq|gtrless|lessgtr|ull)(?![a-zA-Z])/;
+
+/** 检查非代码片段是否含明确的转义 Markdown 换行信号，避开奇数反斜杠与 LaTeX 命令。 */
+function hasEscapedMarkdownNewlineSignal(segment: string): boolean {
+  const re = /(\\*)\\n/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(segment)) !== null) {
+    const slashes = match[1];
+    if (slashes.length % 2 === 1) continue;
+    const rest = segment.slice(match.index + match[0].length);
+    if (ESCAPED_NL_LATEX_CMD_RE.test(rest)) continue;
+    if (
+      rest.startsWith("\\n")
+      || /^(?:#{1,6}[ \t]|[-*+][ \t]|\$\$)/.test(rest)
+      || (slashes === "" && segment.slice(0, match.index).endsWith("$$"))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 把模型二次转义后残留的字面量 `\n` 还原为换行；调用方需先排除代码片段。 */
+function repairEscapedNewlines(segment: string): string {
+  if (!segment.includes("\\n")) return segment;
+  // 整段呈现转义 Markdown 特征时，后接英文字母的 \n 也视为换行。
+  const hasEscapedMarkdownSignal = hasEscapedMarkdownNewlineSignal(segment);
+  return segment.replace(/(\\*)\\n/g, (full, slashes: string, offset: number, source: string) => {
+    // 前置反斜杠为奇数时，这里是 LaTeX 换行 `\\` 后跟字母 n。
+    if (slashes.length % 2 === 1) return full;
+    const rest = source.slice(offset + full.length);
+    if (ESCAPED_NL_LATEX_CMD_RE.test(rest)) return full;
+    const isNewline =
+      hasEscapedMarkdownSignal
+      // 覆盖连续的字面量 \n（后续以反斜杠开头）、标点、中文与结尾。
+      || !/^[a-zA-Z]/.test(rest)
+      || (slashes === "" && source.slice(0, offset).endsWith("$$"));
+    return isNewline ? `${slashes}\n` : full;
+  });
+}
+
 function repairMathBody(segment: string): string {
   const isBlock = segment.startsWith("$$");
   let next = segment
@@ -159,6 +201,7 @@ function ensureStandaloneDisplayDelimiters(segment: string): string {
 
 function repairPlainSegment(segment: string): string {
   let next = repairControlCharEscapes(segment);
+  next = repairEscapedNewlines(next);
 
   next = next.replace(BLOCK_BRACKET_MATH_RE, (full, prefix: string, inner: string) => {
     const trimmed = inner.trim();
@@ -187,6 +230,7 @@ export function repairLatexText(input: string): { text: string; repaired: boolea
     && !input.includes("\\(")
     && !input.includes("\\[")
     && !input.includes("$")
+    && !input.includes("\\n")
   ) {
     return { text: input, repaired: false };
   }
@@ -553,18 +597,26 @@ function renderClassificationGroups(
   renderGroup: (group: Record<string, unknown>[]) => string,
 ): string {
   const groups = new Map<string, { basis: string; items: Record<string, unknown>[] }>();
+  const unlabeled: Record<string, unknown>[] = [];
   for (const item of items) {
     const basis = typeof item.classification_basis === "string"
       ? item.classification_basis.replace(/[\r\n]+/g, " ").trim().replace(/^#+\s*/, "")
       : "";
+    if (!basis) {
+      unlabeled.push(item);
+      continue;
+    }
     const key = normalizeClassificationBasis(basis);
     const group = groups.get(key) ?? { basis, items: [] };
     group.items.push(item);
     groups.set(key, group);
   }
-  return [...groups.values()]
-    .map(({ basis, items: group }) => `### ${basis || "分类依据未注明"}\n\n${renderGroup(group)}`)
-    .join("\n\n");
+  // 缺依据的条目平铺在前，不虚构占位标题。
+  const blocks = unlabeled.length > 0 ? [renderGroup(unlabeled)] : [];
+  for (const { basis, items: group } of groups.values()) {
+    blocks.push(`### ${basis}\n\n${renderGroup(group)}`);
+  }
+  return blocks.join("\n\n");
 }
 
 function renderObject(obj: Record<string, unknown>, fieldName: string): string {
@@ -607,7 +659,15 @@ function renderProjectedItems(
         .join("\n");
     case "axioms":
       return items
-        .map((item, idx) => `### 前提 ${idx + 1}：${String(item.statement ?? "")}\n- **理由**：${String(item.justification ?? "")}`)
+        // 陈述常是整句，放进标题会撑成大段标题。
+        .map((item, idx) => {
+          const lines = [`### 前提 ${idx + 1}`];
+          const statement = String(item.statement ?? "").trim();
+          const justification = String(item.justification ?? "").trim();
+          if (statement) lines.push(`- **陈述**：${statement}`);
+          if (justification) lines.push(`- **理由**：${justification}`);
+          return lines.join("\n");
+        })
         .join("\n\n");
     case "entities":
       return items
@@ -693,6 +753,8 @@ export function renderStructuredFields(options: {
       if (!Object.hasOwn(options.fields, field) || options.fields[field] === undefined) continue;
       const heading = FIELD_HEADINGS[field] ?? field;
       const rendered = renderFieldValue(options.fields[field], field, options.directoryScheme, options.resolveExisting);
+      // 无内容的章节整体省略，避免空标题。
+      if (rendered.trim() === "") continue;
       lines.push(`## ${heading}`);
       lines.push(rendered);
       lines.push("");

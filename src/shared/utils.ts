@@ -53,6 +53,29 @@ export function uniqueStrings(items: readonly string[] | undefined): string[] {
   return out;
 }
 
+function dedupeBy(items: readonly string[], key: (item: string) => string): string[] {
+  const seen = new Map<string, string>();
+  for (const item of items) {
+    const k = key(item);
+    if (!seen.has(k)) seen.set(k, item);
+  }
+  return [...seen.values()];
+}
+
+/** 别名按 NFKC + 小写去重，保留首次出现的写法；简繁体是不同写法，均保留。 */
+export function normalizeAliases(items: readonly string[] | undefined): string[] {
+  return dedupeBy(uniqueStrings(items), (item) => item.normalize("NFKC").toLowerCase());
+}
+
+/** 清理为 Obsidian 可识别的标签，忽略大小写与连字符/下划线差异去重（`/` 层级仍区分）。 */
+export function normalizeTags(items: readonly string[] | undefined): string[] {
+  const cleaned = uniqueStrings(items)
+    .map((item) => item.replace(/^#+/, "").trim())
+    // Obsidian 标签不允许空白，也不能只由数字和 / _ - 组成。
+    .filter((tag) => tag !== "" && !/\s/.test(tag) && /[^\d/_-]/.test(tag));
+  return dedupeBy(cleaned, (tag) => tag.normalize("NFKC").toLowerCase().replace(/[-_]+/g, ""));
+}
+
 export function formatConceptName(name: ConceptName): string {
   const zh = name.chinese.trim();
   const en = name.english.trim();

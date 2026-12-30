@@ -16,6 +16,7 @@
 import { readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import type { App, TFile } from "obsidian";
+import { repairLatexText, unwrapMarkdownCodeFence } from "../content/renderer";
 import { getSectionHeadingsForType } from "../shared/stages";
 import type {
   CRFrontmatter,
@@ -39,7 +40,9 @@ import type {
 import {
   err,
   formatCRTimestamp,
+  normalizeAliases,
   normalizeParents,
+  normalizeTags,
   ok,
   sanitizeStructuredValue,
   sha256Hex,
@@ -99,6 +102,22 @@ export interface MergeReviewReport {
   redundant: MergeSourceReview;
   totalMissingLines: number;
   allMissingFacts: string[];
+}
+
+/** 合并正文统一以主笔记名作一级标题，并清掉模型误套的围栏与转义残留。 */
+export function ensureMergedHeading(body: string, canonicalName: string): string {
+  const text = repairLatexText(unwrapMarkdownCodeFence(body).markdown).text.trimStart().trimEnd();
+  const heading = `# ${canonicalName}`;
+  if (!text) return heading;
+  const lineEnd = text.indexOf("\n");
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const firstLine = (lineEnd < 0 ? text : text.slice(0, lineEnd)).replace(/\r$/, "");
+  if (/^#[ \t]+.*$/.test(firstLine)) {
+    if (lineEnd < 0) return heading;
+    const cr = text[lineEnd - 1] === "\r" ? "\r" : "";
+    return `${heading}${cr}${text.slice(lineEnd)}`;
+  }
+  return `${heading}${eol}${eol}${text}`;
 }
 
 function mergeSourceBody(content: string): string {
@@ -395,7 +414,7 @@ function unquoteYamlScalar(raw: string): string | null {
 }
 
 /** 仅改写 frontmatter `parents:` 列表中的目标标量，保留其他字段、注释与格式。 */
-function rewriteFrontmatterParents(
+export function rewriteFrontmatterParents(
   header: string,
   rewriteValue: (value: string) => { value: string; changed: boolean },
 ): { header: string; replacements: number } {
@@ -1006,17 +1025,17 @@ export class DuplicateMergeEngine {
       redundantNodeId: payload.redundant.nodeId,
       canonicalContentHash: payload.canonical.contentHash,
       redundantContentHash: payload.redundant.contentHash,
-      body: sanitized.body,
+      body: ensureMergedHeading(sanitized.body, canonicalName),
       // 保留主笔记原名与文件名一致，模型建议的别称收进 aliases。
       name: canonicalName,
-      aliases: uniqueStrings([
+      aliases: normalizeAliases([
         ...payload.canonical.frontmatter.aliases,
         ...payload.redundant.frontmatter.aliases,
         payload.redundant.frontmatter.name,
         ...(suggestedName && suggestedName !== canonicalName ? [suggestedName] : []),
         ...sanitized.aliases,
       ]),
-      tags: uniqueStrings([
+      tags: normalizeTags([
         ...payload.canonical.frontmatter.tags,
         ...payload.redundant.frontmatter.tags,
         ...sanitized.tags,
@@ -1124,8 +1143,10 @@ export class DuplicateMergeEngine {
       ...canonical.value.frontmatter,
       name: canonicalName,
       updated: formatCRTimestamp(),
-      aliases: uniqueStrings([...draft.aliases, ...extraAlias]),
-      tags: uniqueStrings(draft.tags),
+      // 合并会剥离旧核查报告并重写正文，已核查状态不再成立。
+      status: canonical.value.frontmatter.status === "evergreen" ? "draft" : canonical.value.frontmatter.status,
+      aliases: normalizeAliases([...draft.aliases, ...extraAlias]),
+      tags: normalizeTags(draft.tags),
       parents: normalizeParents(uniqueStrings(draft.parents)),
       sourceUids: uniqueStrings(draft.sourceUids),
     };
@@ -1134,9 +1155,11 @@ export class DuplicateMergeEngine {
     const linkRepairPlan = await this.planLinkRepair(redundantFile, canonicalFile, targetFm.name);
     if (this.disposed) return err("E310_INVALID_STATE", "合并服务已停止");
 
+    // 用户可能在预览中改过正文，写入前再统一一次。
+    const normalizedBody = ensureMergedHeading(draft.body, canonicalName);
     const targetContent = this.deps.renderer?.renderMarkdown
-      ? this.deps.renderer.renderMarkdown(targetFm, draft.body, canonical.value.content)
-      : serializeFrontmatterDefault(targetFm, draft.body);
+      ? this.deps.renderer.renderMarkdown(targetFm, normalizedBody, canonical.value.content)
+      : serializeFrontmatterDefault(targetFm, normalizedBody);
 
     const operation: DuplicateMergeOperation = {
       id: `${draft.pairId}:${draft.canonicalNodeId}`,

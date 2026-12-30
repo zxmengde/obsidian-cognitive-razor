@@ -11,6 +11,8 @@ import {
   VERIFY_START,
   classifyDuplicatePair,
   isResidualDomainBucket,
+  normalizeAliases,
+  normalizeTags,
   recommendCanonicalNode,
 } from "../shared/utils";
 import {
@@ -227,6 +229,21 @@ function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
   }
   return dot / (Math.sqrt(normA) * Math.sqrt(normB));
 }
+
+describe("alias & tag normalization", () => {
+  it("dedupes aliases case-insensitively and keeps distinct Chinese forms", () => {
+    expect(normalizeAliases([" Nagelian reduction ", "Nagelian Reduction", "", "内格尔", "內格爾"]))
+      .toEqual(["Nagelian reduction", "内格尔", "內格爾"]);
+    expect(normalizeAliases(undefined)).toEqual([]);
+  });
+
+  it("cleans tags and dedupes style variants while keeping hierarchy", () => {
+    expect(normalizeTags([
+      "#PhilosophyOfScience", "philosophy-of-science", "Ernest_Nagel", "Ernest-Nagel",
+      "two words", "2024", "1/2-3", "a/b", "ab", "#",
+    ])).toEqual(["PhilosophyOfScience", "Ernest_Nagel", "a/b", "ab"]);
+  });
+});
 
 describe("Logger", () => {
   let tmpDir: string;

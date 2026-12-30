@@ -504,7 +504,7 @@ export async function buildVaultContext(
   }
 
   if (parentExcerpts.length > 0) {
-    sections.push(`直属父节点口径（请承接范围并避免重复展开）：\n${parentExcerpts.join("\n")}`);
+    sections.push(`直属上位条目口径（供承接范围与避免重复展开；正文中须直接写具体概念名，禁止写作“父节点/父概念/两个父…”）：\n${parentExcerpts.join("\n")}`);
   }
 
   // 2. 同类型既有知识节点名
