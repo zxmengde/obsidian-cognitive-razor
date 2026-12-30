@@ -103,9 +103,59 @@ export function conceptNameKey(text: string): string {
     .replace(/[\s\p{Pd}\p{Ps}\p{Pe}\p{Pi}\p{Pf}−·・、,:'"]/gu, "");
 }
 
+const CONCEPT_GREEK_COMMANDS: Readonly<Record<string, string>> = Object.freeze({
+  alpha: "α",
+  beta: "β",
+  gamma: "γ",
+  delta: "δ",
+  epsilon: "ε",
+  varepsilon: "ε",
+  theta: "θ",
+  lambda: "λ",
+  mu: "μ",
+  nu: "ν",
+  pi: "π",
+  sigma: "σ",
+  phi: "φ",
+  varphi: "φ",
+  psi: "ψ",
+  omega: "ω",
+  Delta: "Δ",
+  Gamma: "Γ",
+  Lambda: "Λ",
+  Sigma: "Σ",
+  Omega: "Ω",
+});
+
+/** 剥离概念名称中偶发混入的 `$` 与 LaTeX 样式命令，避免生成非法文件名或转义链接。 */
+export function stripConceptNameMarkup(name: string): string {
+  if (!name.includes("$") && !name.includes("**") && !name.includes("__") && !name.includes("\\")) {
+    return name.trim();
+  }
+  const cleanInner = (raw: string): string => {
+    let text = raw;
+    // 最多展开两层字体包装命令（如 \mathrm{\mathbf{X}}）。
+    for (let i = 0; i < 2; i++) {
+      const next = text.replace(/\\(?:mathrm|text|mathbf|mathcal|mathit|operatorname)\s*\{([^{}]*)\}/g, "$1");
+      if (next === text) break;
+      text = next;
+    }
+    text = text.replace(/\\([A-Za-z]+)/g, (_full, cmd: string) => CONCEPT_GREEK_COMMANDS[cmd] ?? cmd);
+    text = text.replace(/\^([+-])/g, "$1");
+    return text.replace(/[{}]/g, "").replace(/[\\$]/g, "");
+  };
+  return name
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/\$([^$]+)\$/g, (_, inner: string) => cleanInner(inner))
+    .replace(/[\\$]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /** 清理文件名非法字符，保持与 Obsidian 跨平台安全文件名一致。 */
 export function sanitizeFileName(name: string): string {
-  return name.replace(/[\\/:*?"<>|]/g, " ").replace(/\s+/g, " ").trim();
+  return stripConceptNameMarkup(name).replace(/\$/g, "").replace(/[\\/:*?"<>|]/g, " ").replace(/\s+/g, " ").trim();
 }
 
 /** 规范化单条父概念链接为 [[Title]] 形式。 */

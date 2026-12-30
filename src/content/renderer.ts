@@ -5,7 +5,7 @@
 import { normalizePath } from "obsidian";
 import { FIELD_HEADINGS, getWriteStages } from "../shared/stages";
 import type { CRType, DirectoryScheme, UrlCitation } from "../shared/types";
-import { sanitizeFileName } from "../shared/utils";
+import { sanitizeFileName, stripConceptNameMarkup } from "../shared/utils";
 
 // ============================================================================
 // Markdown 代码掩码与外部 URL 规范化
@@ -199,6 +199,20 @@ function ensureStandaloneDisplayDelimiters(segment: string): string {
   });
 }
 
+/** 收紧 Obsidian MathJax 不渲染的首尾带空格行内公式（跳过 `$$...$$`、货币与含中文片段）。 */
+function repairInlineMathPadding(segment: string): string {
+  if (!segment.includes("$")) return segment;
+  return segment.replace(/(\$\$[\s\S]*?\$\$)|((?<!\\)\$(?!\$)([^\n$]+?)(?<!\\)\$(?!\$))/g, (full, display: string | undefined, _inline: string | undefined, inner: string | undefined) => {
+    if (display || inner === undefined) return full;
+    if (!/^[ \t]|[ \t]$/.test(inner)) return full;
+    const trimmed = inner.trim();
+    if (!trimmed || /^\d/.test(trimmed) || /[\u4e00-\u9fff]/.test(trimmed) || !/[\\_^=<>]/.test(trimmed)) {
+      return full;
+    }
+    return `$${trimmed}$`;
+  });
+}
+
 function repairPlainSegment(segment: string): string {
   let next = repairControlCharEscapes(segment);
   next = repairEscapedNewlines(next);
@@ -217,6 +231,7 @@ function repairPlainSegment(segment: string): string {
   });
 
   next = next.replace(MATH_SEGMENT_RE, (mathSegment) => repairMathBody(mathSegment));
+  next = repairInlineMathPadding(next);
   next = ensureStandaloneDisplayDelimiters(next);
   return next;
 }
@@ -397,12 +412,46 @@ function scanInlineMarkdownTargets(
   return { links, spans };
 }
 
-/** 清理行内引文 URL 的 utm_* 追踪参数，不动代码、图片与链接文字。 */
+/** 清理行内引文 URL 的 utm_* 追踪参数，并把裸括号网址改写为 `[来源](url)`（跳过代码与已有链接）。 */
 export function normalizeCitationLinkUrls(markdown: string): string {
   let output = markdown;
   for (const link of scanInlineMarkdownTargets(markdown).links.reverse()) {
     if (!link.hasTracking) continue;
     output = `${output.slice(0, link.destinationStart)}${link.url}${output.slice(link.destinationEnd)}`;
+  }
+  if (!output.includes("(http")) return output;
+
+  const codeMask = markdownCodeMask(output);
+  const { spans } = scanInlineMarkdownTargets(output, codeMask);
+  const replacements: Array<{ start: number; end: number; text: string }> = [];
+  const opener = /\(https?:\/\//g;
+  let match: RegExpExecArray | null;
+  while ((match = opener.exec(output)) !== null) {
+    const start = match.index;
+    if (codeMask[start]) continue;
+    if (start > 0 && output[start - 1] === "]") continue;
+    if (spans.some((span) => start >= span.start && start < span.end)) continue;
+    let cursor = start + 1;
+    let depth = 0;
+    while (cursor < output.length) {
+      const ch = output[cursor];
+      if (/\s/.test(ch) || (ch === ")" && depth === 0)) break;
+      if (ch === "(") depth++;
+      else if (ch === ")") depth--;
+      cursor++;
+    }
+    if (depth !== 0 || output[cursor] !== ")") continue;
+    const end = cursor + 1;
+    if (codeMask.subarray(start, end).some(Boolean)) continue;
+    if (spans.some((span) => end > span.start && start < span.end)) continue;
+    const url = normalizeExternalHttpUrl(output.slice(start + 1, cursor));
+    if (!url) continue;
+    const needSpace = start > 0 && !/[\s(,、，；：（]/.test(output[start - 1]);
+    replacements.push({ start, end, text: `${needSpace ? " " : ""}[来源](${url})` });
+    opener.lastIndex = end;
+  }
+  for (const item of replacements.reverse()) {
+    output = `${output.slice(0, item.start)}${item.text}${output.slice(item.end)}`;
   }
   return output;
 }
@@ -579,17 +628,18 @@ function makeTargetLink(
   resolveExisting?: ExistingNoteResolver,
 ): string {
   const targetType = STRUCTURAL_LINK_TARGET_TYPES[fieldName];
-  if (!directoryScheme || !targetType) return renderInternalNoteLink(name);
-  const existing = resolveExisting?.(targetType, name);
+  const cleanName = stripConceptNameMarkup(name) || name.trim();
+  if (!directoryScheme || !targetType) return renderInternalNoteLink(cleanName);
+  const existing = resolveExisting?.(targetType, name) ?? resolveExisting?.(targetType, cleanName);
   if (existing) {
     const target = existing.path.replace(/\.md$/i, "");
     return renderInternalNoteLink(/[[\]#^|%]/.test(`${target}${existing.name}`) ? existing.path : target, existing.name);
   }
   const directory = directoryScheme[targetType].replace(/^\/+|\/+$/g, "");
-  const fileName = sanitizeFileName(name);
+  const fileName = sanitizeFileName(cleanName);
   const fullPath = normalizePath(directory ? `${directory}/${fileName}.md` : `${fileName}.md`);
   const linkTarget = fullPath.includes("/") ? fullPath.replace(/\.md$/i, "") : fullPath;
-  return renderInternalNoteLink(/[[\]#^|%]/.test(`${linkTarget}${name}`) ? fullPath : linkTarget, name);
+  return renderInternalNoteLink(/[[\]#^|%]/.test(`${linkTarget}${cleanName}`) ? fullPath : linkTarget, cleanName);
 }
 
 function renderClassificationGroups(

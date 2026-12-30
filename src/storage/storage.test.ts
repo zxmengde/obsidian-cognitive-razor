@@ -14,6 +14,8 @@ import {
   normalizeAliases,
   normalizeTags,
   recommendCanonicalNode,
+  sanitizeFileName,
+  stripConceptNameMarkup,
 } from "../shared/utils";
 import {
   DuplicateStore,
@@ -1072,5 +1074,14 @@ describe("backupAndResetData", () => {
     await expect(fs.access(path.join(dataDir, "cards"))).rejects.toThrow();
     await expect(fs.access(path.join(dataDir, "merge-drafts"))).rejects.toThrow();
     await expect(fs.access(path.join(dataDir, "vectors"))).rejects.toThrow();
+  });
+
+  it("strips LaTeX math markup from concept names and filenames", () => {
+    expect(stripConceptNameMarkup("$P_b$ 型中心 ($P_b$-type Centers)")).toBe("P_b 型中心 (P_b-type Centers)");
+    expect(stripConceptNameMarkup("$\\mathrm{CH^+}$ 丰度问题 (CH+ Problem)")).toBe("CH+ 丰度问题 (CH+ Problem)");
+    expect(stripConceptNameMarkup("接触半角 $\\theta$")).toBe("接触半角 θ");
+    expect(stripConceptNameMarkup("有效电势降 $V_{\\mathrm{EFF}}$")).toBe("有效电势降 V_EFF");
+    expect(sanitizeFileName("$P_b$ 型中心 ($P_b$-type Centers)")).toBe("P_b 型中心 (P_b-type Centers)");
+    expect(sanitizeFileName("**规范群** $N$")).toBe("规范群 N");
   });
 });

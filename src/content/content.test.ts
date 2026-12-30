@@ -18,6 +18,7 @@ import {
   insertPositionedCitations,
   listPromptTemplateKeys,
   locatePatches,
+  normalizeCitationLinkUrls,
   parseVerifyReport,
   previewPatchedContent,
   PromptService,
@@ -482,6 +483,35 @@ describe("Escaped newline repair", () => {
     expect(fix("$$a \\\\n$$")).toBe("$$\na \\\\n\n$$");
     const crlfFence = "~~~\r\nconst s = \"a\\n\\nb\";\r\n~~~\r\n```js\r\nconst t = `c\\n\\nd`;\r\n```\r\n";
     expect(fix(crlfFence)).toBe(crlfFence);
+  });
+
+  it("tightens inline math padding without touching currency or Chinese text", () => {
+    expect(fix("约束：$ (\\mu_s-1)\\,f_r \\approx M_s $。")).toBe("约束：$(\\mu_s-1)\\,f_r \\approx M_s$。");
+    expect(fix("费用 $ 10 到 $ 20 以及价格 $10 与 $20")).toBe("费用 $ 10 到 $ 20 以及价格 $10 与 $20");
+    expect(fix("$$ x = 1 $$")).toBe("$$\nx = 1\n$$");
+  });
+
+  it("strips math markup from structural wikilinks and wraps bare citation URLs", () => {
+    const scheme: DirectoryScheme = { ...DEFAULT_DIRECTORY_SCHEME };
+    const md = renderNoteMarkdown({
+      name: "D",
+      type: "domain",
+      directoryScheme: scheme,
+      fields: {
+        issues: [{ name: "$\\mathrm{CH^+}$ 丰度问题 (CH+ Problem)", description: "d" }],
+        sub_domains: [{ name: "接触半角 $\\theta$", description: "d" }],
+      },
+    });
+    expect(md).toContain("[[C-知识库/2-议题/CH+ 丰度问题 (CH+ Problem)|CH+ 丰度问题 (CH+ Problem)]]");
+    expect(md).toContain("[[C-知识库/1-领域/接触半角 θ|接触半角 θ]]");
+    expect(md).not.toContain("\\\\mathrm");
+
+    const wrapped = normalizeCitationLinkUrls(
+      "输入量(https://example.test/a?utm_source=x)，((https://example.test/b),(https://example.test/c))，[已有](https://example.test/d)，`(https://example.test/code)`",
+    );
+    expect(wrapped).toBe(
+      "输入量 [来源](https://example.test/a)，([来源](https://example.test/b),[来源](https://example.test/c))，[已有](https://example.test/d)，`(https://example.test/code)`",
+    );
   });
 });
 
