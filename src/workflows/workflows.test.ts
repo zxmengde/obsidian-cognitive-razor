@@ -1980,6 +1980,49 @@ describe("concept identity and hierarchy", () => {
     await queue.dispose();
   });
 
+  it("filters residual domain buckets, deduplicates cross-group entries preferring bilingual names, and matches Chinese aliases", async () => {
+    const { settingsStore, add, queue, deps } = setup();
+    add(DOMAIN_DIR, "domain", "mag", "磁性材料化学 (Chemistry of Magnetic Materials)", [], "", ["磁性材料"]);
+    add(DOMAIN_DIR, "domain", "eng", "能源材料化学 (Energy Materials Chemistry)", [], "", ["能源材料", "Energy Materials"]);
+    const social = add(
+      DOMAIN_DIR,
+      "domain",
+      "soc",
+      "社会科学 (Social Science)",
+      [],
+      [
+        "",
+        "## 子领域",
+        "- [[其他社会科学 (Other Social Sciences)]]：兜底桶",
+        "- [[Misc Topics]]：英文兜底桶",
+        "- [[经济学]]：单语先出现",
+        "- [[经济学 (Economics)]]：双语后出现",
+        "- [[心理学 (Psychology)]]：正常学科",
+      ].join("\n"),
+    );
+    const workflow = new CreateExpandWorkflow({ ...deps, llm: createMockLlm(settingsStore) });
+
+    const candidates = await workflow.buildExpandCandidates(social);
+    expect(candidates.ok).toBe(true);
+    if (!candidates.ok) return;
+    expect(candidates.value.map((c) => [c.name.chinese, c.name.english])).toEqual([
+      ["经济学", "Economics"],
+      ["心理学", "Psychology"],
+    ]);
+
+    expect(workflow.findSameNameNote("domain", { chinese: "能源材料", english: "Energy Materials" }, true)?.name).toBe(
+      "能源材料化学 (Energy Materials Chemistry)",
+    );
+    expect(workflow.findSameNameNote("domain", { chinese: "磁性材料", english: "Magnetic Materials" }, true)).toBeUndefined();
+    expect(workflow.findSameNameNote("domain", { chinese: "磁性材料", english: "Magnetic Materials" }, false)?.name).toBe(
+      "磁性材料化学 (Chemistry of Magnetic Materials)",
+    );
+    expect(workflow.findSameNameNote("domain", { chinese: "磁性材料", english: "" }, true)?.name).toBe(
+      "磁性材料化学 (Chemistry of Magnetic Materials)",
+    );
+    await queue.dispose();
+  });
+
   it("keeps only the most specific parents in a merge draft", async () => {
     const { settingsStore, add, queue, deps } = setup();
     add(ISSUE_DIR, "issue", "a", "人格同一性 (Personal Identity)", [`[[${DOMAIN_DIR}/哲学 (Philosophy)]]`], "甲");

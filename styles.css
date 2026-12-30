@@ -1014,6 +1014,10 @@ button.cr-dup-card__link:not(.clickable-icon):hover {
 }
 
 .cr-merge-choice__name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
   font-weight: 600;
 }
 

@@ -6,7 +6,13 @@ import { TFile, normalizePath, parseYaml } from "obsidian";
 import type { App, Vault } from "obsidian";
 import { DEFAULT_DIRECTORY_SCHEME, createDefaultSettings } from "../shared/types";
 import type { ConfirmedConcept, PluginSettings } from "../shared/types";
-import { VERIFY_END, VERIFY_START, classifyDuplicatePair } from "../shared/utils";
+import {
+  VERIFY_END,
+  VERIFY_START,
+  classifyDuplicatePair,
+  isResidualDomainBucket,
+  recommendCanonicalNode,
+} from "../shared/utils";
 import {
   DuplicateStore,
   Logger,
@@ -921,6 +927,80 @@ describe("DuplicateStore", () => {
       similarity: 0.80,
       hasDraft: true,
     })).toMatchObject({ category: "likely-duplicate" });
+  });
+
+  it("identifies residual domain buckets and recommends canonical merge targets", () => {
+    expect(isResidualDomainBucket({ chinese: "其他社会科学", english: "Other Social Sciences" })).toBe(true);
+    expect(isResidualDomainBucket({ chinese: "杂项领域", english: "" })).toBe(true);
+    expect(isResidualDomainBucket({ chinese: "未分类", english: "" })).toBe(true);
+    expect(isResidualDomainBucket({ chinese: "交叉分支", english: "Miscellaneous Topics" })).toBe(true);
+    expect(isResidualDomainBucket({ chinese: "社会学", english: "Sociology" })).toBe(false);
+
+    expect(recommendCanonicalNode({
+      type: "theory",
+      nodeIdA: "a",
+      nameA: "Cahn 共格调幅分解理论",
+      nodeIdB: "b",
+      nameB: "共格调幅分解理论 (Theory of Coherent Spinodal Decomposition)",
+    })).toEqual({ canonicalNodeId: "b", reason: "双语名称完整" });
+
+    expect(recommendCanonicalNode({
+      type: "domain",
+      nodeIdA: "a",
+      nameA: "其他社会科学 (Other Social Sciences)",
+      nodeIdB: "b",
+      nameB: "社会学 (Sociology)",
+    })).toEqual({ canonicalNodeId: "b", reason: "非兜底分类名" });
+
+    expect(recommendCanonicalNode({
+      type: "domain",
+      nodeIdA: "a",
+      nameA: "磁性材料化学 (Chemistry of Magnetic Materials)",
+      nodeIdB: "b",
+      nameB: "磁性材料 (Magnetic Materials)",
+    })).toEqual({ canonicalNodeId: "b", reason: "更通行的基础学科名" });
+
+    expect(recommendCanonicalNode({
+      type: "domain",
+      nodeIdA: "a",
+      nameA: "能源材料 (Energy Materials)",
+      nodeIdB: "b",
+      nameB: "能源材料化学 (Energy Materials Chemistry)",
+    })).toEqual({ canonicalNodeId: "a", reason: "更通行的基础学科名" });
+
+    expect(recommendCanonicalNode({
+      type: "domain",
+      nodeIdA: "a",
+      nameA: "经济学与商学 (Economics and Business)",
+      nodeIdB: "b",
+      nameB: "经济学 (Economics)",
+    })).toEqual({ canonicalNodeId: "b", reason: "更通行的基础学科名" });
+
+    expect(recommendCanonicalNode({
+      type: "domain",
+      nodeIdA: "a",
+      nameA: "概率论与数理统计 (Probability Theory and Mathematical Statistics)",
+      nodeIdB: "b",
+      nameB: "概率论 (Probability Theory)",
+    })).toEqual({ canonicalNodeId: "b", reason: "更通行的基础学科名" });
+
+    expect(recommendCanonicalNode({
+      type: "domain",
+      nodeIdA: "a",
+      nameA: "媒体与传播 (Media and Communications)",
+      nodeIdB: "b",
+      nameB: "传播学 (Communication Studies)",
+    })).toEqual({ canonicalNodeId: "b", reason: "单一标准学科名" });
+
+    expect(recommendCanonicalNode({
+      type: "theory",
+      nodeIdA: "a",
+      nameA: "甲理论 (Alpha Theory)",
+      nodeIdB: "b",
+      nameB: "乙理论 (Beta Theory)",
+      backlinkCountA: 1,
+      backlinkCountB: 5,
+    })).toEqual({ canonicalNodeId: "b", reason: "被引用更多" });
   });
 });
 

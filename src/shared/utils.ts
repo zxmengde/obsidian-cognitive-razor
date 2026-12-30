@@ -3,7 +3,7 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import type { ConceptName, Err, ErrorCode, Ok, PatchPreviewItem, PluginSettings } from "./types";
+import type { CRType, ConceptName, Err, ErrorCode, Ok, PatchPreviewItem, PluginSettings } from "./types";
 
 // ============================================================================
 // Result 构造
@@ -366,6 +366,74 @@ export function classifyDuplicatePair(input: {
     category = "cross-branch";
   }
   return { category, lexicalDuplicate, sharedParents };
+}
+
+/** 判断领域名称是否为无实质分类价值的兜底杂项桶（如「其他社会科学」「Other ...」）。 */
+export function isResidualDomainBucket(name: ConceptName): boolean {
+  const zh = name.chinese.trim();
+  const en = name.english.trim();
+  return (
+    /^(?:其他|其它|其余|杂项|未分类)/.test(zh) ||
+    /^(?:other\b|misc(?:ellaneous)?\b|general\s+and\s+other\b)/i.test(en)
+  );
+}
+
+/** 合并重复笔记时推荐更规范的主保留节点（纯本地启发式，不发模型请求）。 */
+export function recommendCanonicalNode(input: {
+  type: CRType;
+  nodeIdA: string;
+  nameA: string;
+  nodeIdB: string;
+  nameB: string;
+  backlinkCountA?: number;
+  backlinkCountB?: number;
+}): { canonicalNodeId: string; reason: string } {
+  const parsedA = parseConceptName(input.nameA);
+  const parsedB = parseConceptName(input.nameB);
+  const hasBilingual = (name: ConceptName) => name.chinese.trim().length > 0 && /[A-Za-z]/.test(name.english);
+
+  const biA = hasBilingual(parsedA);
+  const biB = hasBilingual(parsedB);
+  if (biA !== biB) {
+    return { canonicalNodeId: biA ? input.nodeIdA : input.nodeIdB, reason: "双语名称完整" };
+  }
+
+  if (input.type === "domain") {
+    const resA = isResidualDomainBucket(parsedA);
+    const resB = isResidualDomainBucket(parsedB);
+    if (resA !== resB) {
+      return { canonicalNodeId: resA ? input.nodeIdB : input.nodeIdA, reason: "非兜底分类名" };
+    }
+
+    const zhA = parsedA.chinese.trim();
+    const zhB = parsedB.chinese.trim();
+    const narrowOrCompoundSuffix = /^(?:化学|物理学?|工程|技术|理论|方法|[与和及、].+)$/;
+    if (zhA.length >= 2 && zhB.startsWith(zhA) && narrowOrCompoundSuffix.test(zhB.slice(zhA.length))) {
+      return { canonicalNodeId: input.nodeIdA, reason: "更通行的基础学科名" };
+    }
+    if (zhB.length >= 2 && zhA.startsWith(zhB) && narrowOrCompoundSuffix.test(zhA.slice(zhB.length))) {
+      return { canonicalNodeId: input.nodeIdB, reason: "更通行的基础学科名" };
+    }
+
+    const compA = /[与和及、]/.test(zhA);
+    const compB = /[与和及、]/.test(zhB);
+    if (compA !== compB) {
+      return { canonicalNodeId: compA ? input.nodeIdB : input.nodeIdA, reason: "单一标准学科名" };
+    }
+  }
+
+  if (
+    input.backlinkCountA !== undefined &&
+    input.backlinkCountB !== undefined &&
+    input.backlinkCountA !== input.backlinkCountB
+  ) {
+    return {
+      canonicalNodeId: input.backlinkCountA > input.backlinkCountB ? input.nodeIdA : input.nodeIdB,
+      reason: "被引用更多",
+    };
+  }
+
+  return { canonicalNodeId: input.nodeIdA, reason: "" };
 }
 
 /** 脱敏日志与错误原文中的 API Key。 */

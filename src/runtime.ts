@@ -51,7 +51,7 @@ import type {
   VerifyIssue,
   WriteTaskStageId,
 } from "./shared/types";
-import { classifyDuplicatePair, err, extractLinkTarget, formatConceptName, fullySelectedIssues, ok, sha256Hex } from "./shared/utils";
+import { classifyDuplicatePair, err, extractLinkTarget, formatConceptName, fullySelectedIssues, ok, recommendCanonicalNode, sha256Hex } from "./shared/utils";
 import {
   DuplicateStore,
   Logger,
@@ -910,6 +910,13 @@ export class PluginRuntime {
             })
             .filter(Boolean);
         };
+        const backlinkCountByPath = new Map<string, number>();
+        const resolvedLinks = this.app.metadataCache?.resolvedLinks ?? {};
+        for (const targets of Object.values(resolvedLinks)) {
+          for (const targetPath of Object.keys(targets ?? {})) {
+            backlinkCountByPath.set(targetPath, (backlinkCountByPath.get(targetPath) ?? 0) + 1);
+          }
+        }
         const pairs = this.duplicateStore.getPendingPairs();
         const tasks = this.queue.getSnapshot().tasks;
         return pairs.map((pair) => {
@@ -940,6 +947,15 @@ export class PluginRuntime {
             similarity: pair.similarity,
             hasDraft: Boolean(draftStatus),
           });
+          const rec = recommendCanonicalNode({
+            type: pair.type,
+            nodeIdA: pair.nodeIdA,
+            nameA,
+            nodeIdB: pair.nodeIdB,
+            nameB,
+            backlinkCountA: fileA ? (backlinkCountByPath.get(fileA.path) ?? 0) : 0,
+            backlinkCountB: fileB ? (backlinkCountByPath.get(fileB.path) ?? 0) : 0,
+          });
           return {
             pair,
             nameA,
@@ -950,6 +966,8 @@ export class PluginRuntime {
             parentsB,
             category: cls.category,
             lexicalDuplicate: cls.lexicalDuplicate,
+            recommendedCanonicalNodeId: rec.canonicalNodeId,
+            ...(rec.reason ? { recommendedCanonicalReason: rec.reason } : {}),
             draftStatus,
             draftTaskId,
           };
@@ -960,7 +978,29 @@ export class PluginRuntime {
       dismissDuplicates: (pairIds) => this.duplicateStore.dismissPairs(pairIds),
       previewMergeImpact: (pairId, canonicalNodeId): Promise<Result<DuplicateMergeImpact>> => {
         const pair = this.duplicateStore.getPair(pairId);
-        const target = canonicalNodeId ?? pair?.nodeIdA ?? "";
+        let target = canonicalNodeId ?? "";
+        if (!target && pair) {
+          const fileA = this.notesStore.getFileByCruid(pair.nodeIdA);
+          const fileB = this.notesStore.getFileByCruid(pair.nodeIdB);
+          const resolvedLinks = this.app.metadataCache?.resolvedLinks ?? {};
+          const countLinks = (p: string | undefined) => {
+            if (!p) return 0;
+            let cnt = 0;
+            for (const targets of Object.values(resolvedLinks)) {
+              if (targets && Object.prototype.hasOwnProperty.call(targets, p)) cnt += 1;
+            }
+            return cnt;
+          };
+          target = recommendCanonicalNode({
+            type: pair.type,
+            nodeIdA: pair.nodeIdA,
+            nameA: fileA?.basename ?? pair.nodeIdA,
+            nodeIdB: pair.nodeIdB,
+            nameB: fileB?.basename ?? pair.nodeIdB,
+            backlinkCountA: countLinks(fileA?.path),
+            backlinkCountB: countLinks(fileB?.path),
+          }).canonicalNodeId;
+        }
         return this.mergeEngine.previewImpact(pairId, target);
       },
       startMergeDraft: async (pairId, canonicalNodeId) => {

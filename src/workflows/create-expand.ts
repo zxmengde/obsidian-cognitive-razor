@@ -43,6 +43,7 @@ import {
   formatCRTimestamp,
   formatConceptName,
   generateUuid,
+  isResidualDomainBucket,
   ok,
   parseConceptName,
   sanitizeFileName,
@@ -810,7 +811,9 @@ export class CreateExpandWorkflow {
     const lines = body.split(/\r?\n/);
     let activeTargetType: CRType | null = null;
     let activeLevel = 0;
-    const seen = new Set<string>();
+    const seenZh = new Map<string, number>();
+    const seenEn = new Map<string, number>();
+    const hasEn = (c: ConceptName) => /[A-Za-z]/.test(c.english);
     const out: ExpandCandidate[] = [];
 
     for (const line of lines) {
@@ -829,16 +832,24 @@ export class CreateExpandWorkflow {
       if (!parsed) continue;
       const baseName = parsed.target.split("/").pop()?.trim() ?? parsed.target;
       if (!baseName) continue;
-      const dedupeKey = `${activeTargetType}::${baseName.toLowerCase()}`;
-      if (seen.has(dedupeKey)) continue;
-      seen.add(dedupeKey);
 
       const name = parseConceptName(baseName);
+      // 过滤「其他… / Other …」类兜底桶，避免无实质边界的杂项壳被批量拓展。
+      if (activeTargetType === "domain" && isResidualDomainBucket(name)) continue;
+
+      const zhKey = conceptNameKey(name.chinese);
+      const enKey = conceptNameKey(name.english);
+      const fullZhKey = zhKey ? `${activeTargetType}::zh::${zhKey}` : "";
+      const fullEnKey = enKey.length >= MIN_ENGLISH_ONLY_KEY_LENGTH ? `${activeTargetType}::en::${enKey}` : "";
+      const prevIdx =
+        (fullZhKey ? seenZh.get(fullZhKey) : undefined) ??
+        (fullEnKey ? seenEn.get(fullEnKey) : undefined);
+
       const linked = this.findNoteByTarget(parsed.target);
       const sameName = linked ? undefined : this.findSameNameNote(activeTargetType, name);
       const exists = Boolean(linked ?? sameName);
       const update = this.planExistingUpdate(source, activeTargetType, linked ?? sameName?.file, sameName && parsed.target);
-      out.push({
+      const candidate: ExpandCandidate = {
         name,
         type: activeTargetType,
         coreDefinition: parsed.description ?? "",
@@ -846,7 +857,24 @@ export class CreateExpandWorkflow {
         parents: [parentLink],
         exists,
         ...(update ? { update } : {}),
-      });
+      };
+
+      if (prevIdx !== undefined) {
+        // 同笔记跨组重复出现时合并为一条；后出现的条目若补齐了英文名，则替换先前缺英文的版本。
+        if (!hasEn(out[prevIdx].name) && hasEn(name)) {
+          out[prevIdx] = candidate;
+        } else if (!out[prevIdx].coreDefinition && candidate.coreDefinition) {
+          out[prevIdx].coreDefinition = candidate.coreDefinition;
+        }
+        if (fullZhKey && !seenZh.has(fullZhKey)) seenZh.set(fullZhKey, prevIdx);
+        if (fullEnKey && !seenEn.has(fullEnKey)) seenEn.set(fullEnKey, prevIdx);
+        continue;
+      }
+
+      const idx = out.length;
+      out.push(candidate);
+      if (fullZhKey) seenZh.set(fullZhKey, idx);
+      if (fullEnKey) seenEn.set(fullEnKey, idx);
     }
     return out;
   }
@@ -1233,6 +1261,7 @@ export class CreateExpandWorkflow {
       const otherZh = conceptNameKey(other.chinese);
       const otherEn = conceptNameKey(other.english);
       const sameZh = zh !== "" && zh === otherZh;
+      const sameZhAlias = zh.length >= 2 && frontmatter.aliases.some((alias) => conceptNameKey(alias) === zh);
       const sameEnDirect = en !== "" && en === otherEn;
       const sameEnAlias = en !== "" && frontmatter.aliases.some((alias) => conceptNameKey(alias) === en);
       const found = { file, name: frontmatter.name };
@@ -1241,6 +1270,12 @@ export class CreateExpandWorkflow {
         if (sameEnDirect || (!en && !otherEn)) return found;
         const compatible = !en || !otherEn || sameEnAlias;
         if (!strict || compatible) fallback ??= found;
+        continue;
+      }
+
+      if (sameZhAlias) {
+        if (sameEnDirect || sameEnAlias || (!en && !otherEn)) return found;
+        if (!strict || !en || !otherEn) fallback ??= found;
         continue;
       }
 

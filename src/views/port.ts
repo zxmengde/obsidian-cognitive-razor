@@ -81,6 +81,8 @@ export interface DuplicatePairView {
   parentsB?: string[];
   category?: DuplicateCategory;
   lexicalDuplicate?: boolean;
+  recommendedCanonicalNodeId?: string;
+  recommendedCanonicalReason?: string;
   draftStatus?: "generating" | "ready";
   draftTaskId?: string;
 }

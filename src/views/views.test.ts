@@ -652,6 +652,28 @@ describe("MergeModal", () => {
     expect(onMerged).toHaveBeenCalledTimes(1);
     expect(document.body.contains(modal.containerEl)).toBe(false);
   });
+
+  it("defaults canonical choice to recommendedCanonicalNodeId and displays recommendation badge", async () => {
+    const mock = createMockWorkbenchPort();
+    const pair: DuplicatePairView = {
+      ...makePairView(),
+      recommendedCanonicalNodeId: "uid-b",
+      recommendedCanonicalReason: "更通行的基础学科名",
+    };
+    const modal = new MergeModal(new App(), mock.port, { pair });
+    modal.open();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(mock.port.previewMergeImpact).toHaveBeenCalledWith("pair-1", "uid-b");
+    const radios = modal.contentEl.querySelectorAll<HTMLInputElement>('input[type="radio"]');
+    expect(radios[0].checked).toBe(false);
+    expect(radios[1].checked).toBe(true);
+    const badge = modal.contentEl.querySelector(".cr-merge-choice__name .cr-badge--ready");
+    expect(badge?.textContent).toBe("推荐保留");
+    expect(badge?.getAttribute("title")).toBe("更通行的基础学科名");
+    modal.close();
+  });
 });
 
 describe("WorkbenchView", () => {

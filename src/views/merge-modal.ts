@@ -80,7 +80,10 @@ export class MergeModal extends Modal {
     private readonly options: MergeModalOptions,
   ) {
     super(app);
-    this.canonicalNodeId = options.initialPreview?.canonical.nodeId ?? options.pair.pair.nodeIdA;
+    this.canonicalNodeId =
+      options.initialPreview?.canonical.nodeId ??
+      options.pair.recommendedCanonicalNodeId ??
+      options.pair.pair.nodeIdA;
     if (options.initialPreview) {
       this.applyPreview(options.initialPreview);
       this.step = "review";
@@ -281,7 +284,17 @@ export class MergeModal extends Modal {
         void this.loadImpact();
       });
       const textWrap = label.createDiv({ cls: "cr-merge-choice__text" });
-      textWrap.createDiv({ cls: "cr-merge-choice__name", text: name });
+      const nameEl = textWrap.createDiv({ cls: "cr-merge-choice__name", text: name });
+      if (
+        this.options.pair.recommendedCanonicalNodeId === nodeId &&
+        this.options.pair.recommendedCanonicalReason
+      ) {
+        nameEl.createSpan({
+          cls: "cr-badge cr-badge--ready",
+          text: "推荐保留",
+          attr: { title: this.options.pair.recommendedCanonicalReason },
+        });
+      }
       textWrap.createDiv({ cls: "cr-merge-choice__path", text: path });
 
       if (this.port.openFile) {
